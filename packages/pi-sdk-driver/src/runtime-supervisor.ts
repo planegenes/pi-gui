@@ -1,13 +1,15 @@
 import { readFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import {
+  CredentialSynchronizationError,
   DefaultPackageManager,
   DefaultResourceLoader,
+  ModelRuntime,
   type PackageSource,
   SettingsManager,
   parseFrontmatter,
   stripFrontmatter,
-  type ExtensionFactory,
+  type InlineExtension,
   type PathMetadata,
   type ResolvedPaths,
   type ResolvedResource,
@@ -15,6 +17,8 @@ import {
 import type {
   RuntimeLoginCallbacks,
   RuntimeExtensionDiagnostic,
+  RuntimeExtensionFlag,
+  RuntimeExtensionTool,
   RuntimeExtensionRecord,
   RuntimeModelRecord,
   RuntimeProviderRecord,
@@ -30,16 +34,37 @@ import {
   createSettingsManagerWithoutNpmPackages,
   isGlobalNpmLookupError,
 } from "./npm-package-fallback.js";
+import { resolveModelScopes } from "./model-scope.js";
 import { skillSlashCommand } from "./runtime-command-utils.js";
-import type { AuthStatus, AuthStorage, ModelRegistry } from "@earendil-works/pi-coding-agent";
+import {
+  findBuiltinExtension,
+  type BuiltinExtension,
+  type BuiltinExtensionEnabled,
+} from "./builtin-extensions.js";
 import {
   BUILT_IN_PROVIDER_IDS,
   CustomProviderStore,
   type CustomProviderEntry,
   type CustomProviderInput,
 } from "./custom-provider-store.js";
-import { catalogModelKey, mergeCatalogModels } from "./model-catalog-overlay.js";
-import type { ModelCatalogOverlay } from "./model-catalog-overlay.js";
+import { savePiGlobalSetting } from "./compat/pi-global-settings.js";
+import { savePiProjectSettings } from "./compat/pi-project-settings.js";
+import {
+  addMcpServer,
+  listMcpServers,
+  removeMcpServer,
+  setMcpServerEnabled,
+  type McpConfigLocation,
+  type McpServerListing,
+  type McpServerScope,
+  type NewMcpServer,
+} from "./mcp-config.js";
+import {
+  isBuiltinExtensionPath,
+  PI_ADDON_EXTENSION_NAMES,
+  piAddonDisplay,
+  piAddonExtensions,
+} from "./pi-addon-extensions.js";
 
 export {
   BUILT_IN_PROVIDER_IDS,
@@ -60,30 +85,34 @@ interface ModelSettingsSnapshot {
   readonly enabledModelPatterns: readonly string[];
 }
 
+/** A queued `pi.registerProvider()` call, as the extension runtime records it. */
+type ExtensionProviderRegistration = ReturnType<
+  DefaultResourceLoader["getExtensions"]
+>["runtime"]["pendingProviderRegistrations"][number];
+type ExtensionNativeProviderRegistration = ReturnType<
+  DefaultResourceLoader["getExtensions"]
+>["runtime"]["pendingNativeProviderRegistrations"][number];
+type ProviderAuthStatus = ReturnType<ModelRuntime["getProviderAuthStatus"]>;
+type StoredCredentialType = Awaited<ReturnType<ModelRuntime["listCredentials"]>>[number]["type"];
+type LoginAuthType = Parameters<ModelRuntime["login"]>[1];
+type LoginInteraction = Parameters<ModelRuntime["login"]>[2];
+
 interface RuntimeContext {
   readonly workspace: WorkspaceRef;
   readonly settingsManager: SettingsManager;
   readonly packageManager: DefaultPackageManager;
   readonly resourceLoader: DefaultResourceLoader;
-}
-
-export interface RuntimeInlineExtensionMetadata {
-  readonly displayName: string;
-  readonly description?: string;
-}
-
-interface ProjectWritableSettingsManager {
-  markProjectModified(field: string, nestedKey?: string): void;
-  saveProjectSettings(settings: Record<string, unknown>): void;
+  /** `registerProvider()` calls this workspace's extensions made, in call order. */
+  extensionProviders: readonly ExtensionProviderRegistration[];
+  nativeProviders: readonly ExtensionNativeProviderRegistration[];
+  /** Runtime the snapshot is built from, owned by this workspace. */
+  modelRuntime: ModelRuntime;
 }
 
 export interface RuntimeSupervisorOptions {
   readonly agentDir?: string;
-  readonly authStorage?: AuthStorage;
-  readonly modelRegistry?: ModelRegistry;
-  readonly modelCatalogOverlay?: ModelCatalogOverlay;
-  readonly extensionFactories?: readonly ExtensionFactory[];
-  readonly inlineExtensionMetadata?: readonly RuntimeInlineExtensionMetadata[];
+  readonly builtinExtensions?: readonly BuiltinExtension[];
+  readonly isBuiltinExtensionEnabled?: BuiltinExtensionEnabled;
   readonly customProviderStore?: CustomProviderStore;
 }
 
@@ -97,23 +126,21 @@ interface PackageMetadata {
 
 export class RuntimeSupervisor implements RuntimeResourceDriver {
   private readonly agentDir: string;
-  private readonly authStorage: AuthStorage;
-  private readonly modelRegistry: ModelRegistry;
-  private readonly extensionFactories: readonly ExtensionFactory[];
-  private readonly inlineExtensionMetadata: readonly RuntimeInlineExtensionMetadata[];
+  private readonly modelsJsonPath: string;
+  private readonly authPath: string;
+  private readonly builtinExtensions: readonly BuiltinExtension[];
+  private readonly isBuiltinExtensionEnabled: BuiltinExtensionEnabled;
   private readonly customProviderStore: CustomProviderStore;
-  private readonly modelCatalogOverlay: ModelCatalogOverlay;
   private readonly contexts = new Map<string, RuntimeContext>();
 
   constructor(options: RuntimeSupervisorOptions = {}) {
     const deps = createRuntimeDependencies(options);
     this.agentDir = deps.agentDir;
-    this.authStorage = deps.authStorage;
-    this.modelRegistry = deps.modelRegistry;
-    this.extensionFactories = options.extensionFactories ?? [];
-    this.inlineExtensionMetadata = options.inlineExtensionMetadata ?? [];
+    this.modelsJsonPath = deps.modelsJsonPath;
+    this.authPath = deps.authPath;
+    this.builtinExtensions = options.builtinExtensions ?? [];
+    this.isBuiltinExtensionEnabled = options.isBuiltinExtensionEnabled ?? (() => true);
     this.customProviderStore = deps.customProviderStore;
-    this.modelCatalogOverlay = deps.modelCatalogOverlay;
   }
 
   async getRuntimeSnapshot(workspace: WorkspaceRef): Promise<RuntimeSnapshot> {
@@ -124,9 +151,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
   async refreshRuntime(workspace: WorkspaceRef): Promise<RuntimeSnapshot> {
     const context = await this.ensureContext(workspace);
     await context.settingsManager.reload();
-    this.authStorage.reload();
-    this.modelRegistry.refresh();
-    await context.resourceLoader.reload();
+    await this.reloadResources(context);
     await this.autoEnableModelsForAuthenticatedProviders(context);
     return this.buildSnapshot(context);
   }
@@ -137,18 +162,23 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     callbacks: RuntimeLoginCallbacks,
   ): Promise<RuntimeSnapshot> {
     const context = await this.ensureContext(workspace);
-    await this.authStorage.login(providerId, toPiOAuthLoginCallbacks(callbacks));
-    this.modelRegistry.refresh();
-    await context.resourceLoader.reload();
+    const provider = context.modelRuntime.getProvider(providerId);
+    const authType: LoginAuthType = provider?.auth.oauth ? "oauth" : "api_key";
+    // Sign in with ChatGPT identifies the installation; share the id Pi's CLI stores. A fresh
+    // manager, because the npm-lookup fallback manager never writes settings to disk.
+    await context.modelRuntime.login(providerId, authType, toAuthInteraction(callbacks), {
+      getDeviceId: () =>
+        SettingsManager.create(workspace.path, this.agentDir).getOrCreateDeviceId(),
+    });
+    await this.reloadResources(context);
     await this.autoEnableModelsForAuthenticatedProviders(context, [providerId]);
     return this.buildSnapshot(context);
   }
 
   async logout(workspace: WorkspaceRef, providerId: string): Promise<RuntimeSnapshot> {
     const context = await this.ensureContext(workspace);
-    this.authStorage.logout(providerId);
-    this.modelRegistry.refresh();
-    await context.resourceLoader.reload();
+    await context.modelRuntime.logout(providerId);
+    await this.reloadResources(context);
     return this.buildSnapshot(context);
   }
 
@@ -165,9 +195,19 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     if (!providerSupportsDesktopApiKeySetup(providerId)) {
       throw new Error(`API key setup is not supported for ${providerId}.`);
     }
-    this.authStorage.set(providerId, { type: "api_key", key: normalized });
-    this.modelRegistry.refresh();
-    await context.resourceLoader.reload();
+    // Persist through login, not setRuntimeApiKey: the latter is an in-memory
+    // overlay, and reloadResources builds a fresh ModelRuntime from auth.json.
+    try {
+      await context.modelRuntime.login(providerId, "api_key", {
+        prompt: async () => normalized,
+        notify: () => undefined,
+      });
+    } catch (error) {
+      if (!(error instanceof CredentialSynchronizationError)) {
+        throw error;
+      }
+    }
+    await this.reloadResources(context);
     await this.autoEnableModelsForAuthenticatedProviders(context, [providerId]);
     return this.buildSnapshot(context);
   }
@@ -180,18 +220,20 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     workspace: WorkspaceRef,
     input: CustomProviderInput,
   ): Promise<RuntimeSnapshot> {
+    const context = await this.ensureContext(workspace);
     const oauthProviderIds = new Set(
-      this.authStorage.getOAuthProviders().map((provider) => provider.id),
+      context.modelRuntime
+        .getProviders()
+        .filter((provider) => Boolean(provider.auth.oauth))
+        .map((provider) => provider.id),
     );
     if (BUILT_IN_PROVIDER_IDS.has(input.providerId) || oauthProviderIds.has(input.providerId)) {
       throw new Error(
         `Provider ID "${input.providerId}" conflicts with a built-in provider. Pick a unique ID.`,
       );
     }
-    const context = await this.ensureContext(workspace);
     await this.customProviderStore.set(input);
-    this.modelRegistry.refresh();
-    await context.resourceLoader.reload();
+    await this.reloadResources(context);
     await this.autoEnableModelsForAuthenticatedProviders(context, [input.providerId]);
     return this.buildSnapshot(context);
   }
@@ -202,8 +244,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
   ): Promise<RuntimeSnapshot> {
     const context = await this.ensureContext(workspace);
     await this.customProviderStore.delete(providerId);
-    this.modelRegistry.refresh();
-    await context.resourceLoader.reload();
+    await this.reloadResources(context);
     return this.buildSnapshot(context);
   }
 
@@ -228,13 +269,13 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     },
   ): Promise<RuntimeSnapshot> {
     const context = await this.ensureContext(workspace);
-    const settingsManager = context.settingsManager as unknown as ProjectWritableSettingsManager;
     const projectSettings = context.settingsManager.getProjectSettings() as Record<string, unknown>;
     projectSettings.defaultProvider = selection.provider;
     projectSettings.defaultModel = selection.modelId;
-    settingsManager.markProjectModified("defaultProvider");
-    settingsManager.markProjectModified("defaultModel");
-    settingsManager.saveProjectSettings(projectSettings);
+    savePiProjectSettings(context.settingsManager, projectSettings, [
+      "defaultProvider",
+      "defaultModel",
+    ]);
     await context.settingsManager.flush();
     await context.settingsManager.reload();
     return this.buildSnapshot(context);
@@ -261,11 +302,9 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     if (!thinkingLevel) {
       throw new Error("Thinking level is required.");
     }
-    const settingsManager = context.settingsManager as unknown as ProjectWritableSettingsManager;
     const projectSettings = context.settingsManager.getProjectSettings() as Record<string, unknown>;
     projectSettings.defaultThinkingLevel = thinkingLevel;
-    settingsManager.markProjectModified("defaultThinkingLevel");
-    settingsManager.saveProjectSettings(projectSettings);
+    savePiProjectSettings(context.settingsManager, projectSettings, ["defaultThinkingLevel"]);
     await context.settingsManager.flush();
     await context.settingsManager.reload();
     return this.buildSnapshot(context);
@@ -278,8 +317,75 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     const context = await this.ensureContext(workspace);
     context.settingsManager.setEnableSkillCommands(enabled);
     await context.settingsManager.flush();
-    await context.resourceLoader.reload();
+    await this.reloadResources(context);
     return this.buildSnapshot(context);
+  }
+
+  /** Whether pi's global `defaultTools` switches code mode on for every session. */
+  async getCodemodeAlwaysOn(workspace: WorkspaceRef): Promise<boolean> {
+    const { settingsManager } = await this.ensureContext(workspace);
+    await settingsManager.reload();
+    return (settingsManager.getGlobalSettings().defaultTools ?? []).some(isCodemodeToolEntry);
+  }
+
+  /**
+   * Adds or removes `+codemode` in pi's global `defaultTools`, keeping its other entries. Off
+   * leaves code mode to pi, which switches it on when an MCP server needs it.
+   */
+  async setCodemodeAlwaysOn(workspace: WorkspaceRef, alwaysOn: boolean): Promise<void> {
+    const { settingsManager } = await this.ensureContext(workspace);
+    // Errors left from earlier reads or writes are not this change's; only global-file errors
+    // from here on are (pi skips the save when settings.json does not parse).
+    settingsManager.drainErrors();
+    await settingsManager.reload();
+    throwGlobalSettingsError(settingsManager.drainErrors());
+    const others = (settingsManager.getGlobalSettings().defaultTools ?? []).filter(
+      (entry) => !isCodemodeToolEntry(entry),
+    );
+    const next = alwaysOn ? [...others, "+codemode"] : others;
+    savePiGlobalSetting(settingsManager, "defaultTools", next.length > 0 ? next : undefined);
+    await settingsManager.flush();
+    throwGlobalSettingsError(settingsManager.drainErrors());
+  }
+
+  /** Servers in the global `mcp.json` and this workspace's `.pi/mcp.json`, without secrets. */
+  listMcpServers(workspace: WorkspaceRef): McpServerListing {
+    return listMcpServers(this.mcpConfigLocation(workspace));
+  }
+
+  /**
+   * Adds a server to the global `mcp.json`, refusing a name that clashes with this workspace's or
+   * with any of `otherWorkspaces`, since the global file reaches them all.
+   */
+  addMcpServer(
+    workspace: WorkspaceRef,
+    server: NewMcpServer,
+    otherWorkspaces: readonly WorkspaceRef[] = [],
+  ): void {
+    addMcpServer(
+      this.mcpConfigLocation(workspace),
+      server,
+      otherWorkspaces.map((other) => other.path),
+    );
+  }
+
+  removeMcpServer(name: string): void {
+    if (!removeMcpServer(this.agentDir, name)) {
+      throw new Error(`The global mcp.json does not define MCP server "${name}"`);
+    }
+  }
+
+  setMcpServerEnabled(
+    workspace: WorkspaceRef,
+    scope: McpServerScope,
+    name: string,
+    enabled: boolean,
+  ): void {
+    setMcpServerEnabled(this.mcpConfigLocation(workspace), scope, name, enabled);
+  }
+
+  private mcpConfigLocation(workspace: WorkspaceRef): McpConfigLocation {
+    return { agentDir: this.agentDir, cwd: workspace.path };
   }
 
   async setScopedModelPatterns(
@@ -297,14 +403,22 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     patterns: readonly string[],
   ): Promise<RuntimeSnapshot> {
     const context = await this.ensureContext(workspace);
-    const settingsManager = context.settingsManager as unknown as ProjectWritableSettingsManager;
     const projectSettings = context.settingsManager.getProjectSettings() as Record<string, unknown>;
     projectSettings.enabledModels = patterns.length > 0 ? [...patterns] : undefined;
-    settingsManager.markProjectModified("enabledModels");
-    settingsManager.saveProjectSettings(projectSettings);
+    savePiProjectSettings(context.settingsManager, projectSettings, ["enabledModels"]);
     await context.settingsManager.flush();
     await context.settingsManager.reload();
     return this.buildSnapshot(context);
+  }
+
+  async scopeModels(
+    workspace: WorkspaceRef,
+    models: readonly RuntimeModelRecord[],
+    patterns: readonly string[],
+  ): Promise<readonly RuntimeModelRecord[]> {
+    const context = await this.ensureContext(workspace);
+    const scopeOf = await resolveModelScopes(patterns, context.modelRuntime);
+    return models.map((model) => ({ ...model, scope: scopeOf(model) }));
   }
 
   async getGlobalModelSettings(workspace: WorkspaceRef): Promise<ModelSettingsSnapshot> {
@@ -373,7 +487,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
 
     this.toggleResource(context, resource, enabled, "skill");
     await context.settingsManager.flush();
-    await context.resourceLoader.reload();
+    await this.reloadResources(context);
     return this.buildSnapshot(context);
   }
 
@@ -385,7 +499,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     const context = await this.ensureContext(workspace);
     const resolvedPaths = await this.resolveRuntimePaths(context);
     const resource = resolvedPaths.extensions.find(
-      (entry) => resolve(entry.path) === resolve(filePath),
+      (entry) => extensionPathKey(entry.path) === extensionPathKey(filePath),
     );
     if (!resource) {
       throw new Error(`Unknown extension: ${filePath}`);
@@ -393,8 +507,37 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
 
     this.toggleResource(context, resource, enabled, "extension");
     await context.settingsManager.flush();
-    await context.resourceLoader.reload();
+    await this.reloadResources(context);
     return this.buildSnapshot(context);
+  }
+
+  /** The built-in's name when `path` is a pi-gui built-in extension, which Settings toggles app-wide. */
+  builtinExtensionName(path: string): string | undefined {
+    return findBuiltinExtension(this.builtinExtensions, path)?.name;
+  }
+
+  /**
+   * Every pi-gui built-in loads ungated here so Settings can list a switched-off one with its
+   * tools. pi's add-ons keep their `builtin` flag so pi's `extensions` setting still gates them.
+   */
+  private inventoryExtensionFactories(): InlineExtension[] {
+    return [
+      ...piAddonExtensions(),
+      ...this.builtinExtensions.map(({ name, factory }) => ({ name, factory })),
+    ];
+  }
+
+  /** Resolves pi's add-ons as `builtin:<name>` resources, like `pi config` does. */
+  private createPackageManager(
+    cwd: string,
+    settingsManager: SettingsManager,
+  ): DefaultPackageManager {
+    return new DefaultPackageManager({
+      cwd,
+      agentDir: this.agentDir,
+      settingsManager,
+      builtinExtensions: [...PI_ADDON_EXTENSION_NAMES],
+    });
   }
 
   private async ensureContext(workspace: WorkspaceRef): Promise<RuntimeContext> {
@@ -404,16 +547,12 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     }
 
     let settingsManager = SettingsManager.create(workspace.path, this.agentDir);
-    let packageManager = new DefaultPackageManager({
-      cwd: workspace.path,
-      agentDir: this.agentDir,
-      settingsManager,
-    });
+    let packageManager = this.createPackageManager(workspace.path, settingsManager);
     let resourceLoader = new DefaultResourceLoader({
       cwd: workspace.path,
       agentDir: this.agentDir,
       settingsManager,
-      extensionFactories: [...this.extensionFactories],
+      extensionFactories: this.inventoryExtensionFactories(),
     });
     try {
       await resourceLoader.reload();
@@ -434,37 +573,151 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
       );
 
       settingsManager = fallbackSettingsManager;
-      packageManager = new DefaultPackageManager({
-        cwd: workspace.path,
-        agentDir: this.agentDir,
-        settingsManager,
-      });
+      packageManager = this.createPackageManager(workspace.path, settingsManager);
       resourceLoader = new DefaultResourceLoader({
         cwd: workspace.path,
         agentDir: this.agentDir,
         settingsManager,
-        extensionFactories: [...this.extensionFactories],
+        extensionFactories: this.inventoryExtensionFactories(),
       });
       await resourceLoader.reload();
     }
 
+    const applied = await this.applyExtensionProviders(resourceLoader);
     const context: RuntimeContext = {
       workspace,
       settingsManager,
       packageManager,
       resourceLoader,
+      extensionProviders: applied.accepted,
+      nativeProviders: applied.acceptedNative,
+      modelRuntime: applied.runtime,
     };
     this.contexts.set(workspace.workspaceId, context);
     return context;
   }
 
+  /**
+   * Drop a workspace's cached context.
+   *
+   * Contexts hold that workspace's resource loader, settings manager, and model
+   * runtime, so a removed workspace has to give them up — otherwise its
+   * extensions keep their providers alive for the rest of the process.
+   */
+  removeWorkspace(workspaceId: WorkspaceRef["workspaceId"]): void {
+    this.contexts.delete(workspaceId);
+  }
+
+  private async reloadResources(context: RuntimeContext): Promise<void> {
+    await context.resourceLoader.reload();
+    const applied = await this.applyExtensionProviders(context.resourceLoader);
+    context.extensionProviders = applied.accepted;
+    context.nativeProviders = applied.acceptedNative;
+    context.modelRuntime = applied.runtime;
+  }
+
+  /**
+   * Drain the providers this workspace's extensions registered while loading.
+   *
+   * `pi` queues `pi.registerProvider()` calls made during extension load on the
+   * resource loader's extension runtime and flushes them when session services are
+   * created (`createAgentSessionServices`). The runtime snapshot never goes through
+   * that path, so without this the model list only ever shows built-ins,
+   * `models.json` providers, and custom providers — extension-provided models are
+   * invisible in settings and pickers even though sessions can use them.
+   *
+   * Each reload replays every enabled extension, so the drained queue is the
+   * workspace's complete current set: providers whose extension was disabled or
+   * removed simply do not come back.
+   *
+   * The queue is kept in call order rather than collapsed per provider id.
+   * `registerProvider()` is a merge, not an assignment — a full registration
+   * followed by a `baseUrl`-only one keeps the models and re-points them — so
+   * only replaying every call reproduces what `pi` itself would build.
+   */
+  private drainExtensionProviders(resourceLoader: DefaultResourceLoader): {
+    readonly registrations: ExtensionProviderRegistration[];
+    readonly nativeRegistrations: ExtensionNativeProviderRegistration[];
+  } {
+    const { runtime } = resourceLoader.getExtensions();
+    const registrations = [...runtime.pendingProviderRegistrations];
+    const nativeRegistrations = [...runtime.pendingNativeProviderRegistrations];
+    runtime.pendingProviderRegistrations = [];
+    runtime.pendingNativeProviderRegistrations = [];
+    return { registrations, nativeRegistrations };
+  }
+
+  private async applyExtensionProviders(resourceLoader: DefaultResourceLoader): Promise<{
+    readonly runtime: ModelRuntime;
+    readonly accepted: ExtensionProviderRegistration[];
+    readonly acceptedNative: ExtensionNativeProviderRegistration[];
+  }> {
+    const drained = this.drainExtensionProviders(resourceLoader);
+    return this.buildWorkspaceModelRuntime(drained.registrations, drained.nativeRegistrations);
+  }
+
+  /**
+   * Build a cwd-scoped runtime from disk plus this workspace's extension providers.
+   *
+   * A fresh instance rather than mutating a shared runtime: passing one runtime
+   * into every session is what lets two workspaces steal each other's dispatch
+   * for the same provider id. Constructing a runtime has no global effect.
+   */
+  private async buildWorkspaceModelRuntime(
+    registrations: readonly ExtensionProviderRegistration[],
+    nativeRegistrations: readonly ExtensionNativeProviderRegistration[],
+  ): Promise<{
+    readonly runtime: ModelRuntime;
+    readonly accepted: ExtensionProviderRegistration[];
+    readonly acceptedNative: ExtensionNativeProviderRegistration[];
+  }> {
+    const runtime = await ModelRuntime.create({
+      authPath: this.authPath,
+      modelsPath: this.modelsJsonPath,
+      refreshOnCreate: false,
+    });
+    const accepted: ExtensionProviderRegistration[] = [];
+    for (const registration of registrations) {
+      const { name, config, extensionPath } = registration;
+      try {
+        // Copy: registering merges into the stored config object in place, which
+        // would let a later registration rewrite our captured config.
+        runtime.registerProvider(name, { ...config });
+        accepted.push(registration);
+      } catch (error) {
+        console.warn(
+          `[pi-gui] Extension "${extensionPath}" failed to register provider "${name}": ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
+    const acceptedNative: ExtensionNativeProviderRegistration[] = [];
+    for (const registration of nativeRegistrations) {
+      const { provider, extensionPath } = registration;
+      try {
+        runtime.registerNativeProvider(provider);
+        acceptedNative.push(registration);
+      } catch (error) {
+        console.warn(
+          `[pi-gui] Extension "${extensionPath}" failed to register native provider "${provider.id}": ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
+    await runtime.refresh({ allowNetwork: false });
+    return { runtime, accepted, acceptedNative };
+  }
+
   private async buildSnapshot(context: RuntimeContext): Promise<RuntimeSnapshot> {
+    await context.modelRuntime.refresh({ allowNetwork: false });
     const resolvedPaths = await this.resolveRuntimePaths(context);
     const [skills, extensions, providers, models] = await Promise.all([
       this.buildSkillRecords(context, resolvedPaths.skills),
       this.buildExtensionRecords(context, resolvedPaths.extensions),
-      this.buildProviderRecords(),
-      this.buildModelRecords(),
+      this.buildProviderRecords(context),
+      this.buildModelRecords(context),
     ]);
 
     const defaultProvider = context.settingsManager.getDefaultProvider();
@@ -509,83 +762,81 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
         }`,
       );
 
-      const fallbackPackageManager = new DefaultPackageManager({
-        cwd: context.workspace.path,
-        agentDir: this.agentDir,
-        settingsManager: fallbackSettingsManager,
-      });
+      const fallbackPackageManager = this.createPackageManager(
+        context.workspace.path,
+        fallbackSettingsManager,
+      );
       return fallbackPackageManager.resolve();
     }
   }
 
-  private async buildProviderRecords(): Promise<readonly RuntimeProviderRecord[]> {
+  private async buildProviderRecords(
+    context: RuntimeContext,
+  ): Promise<readonly RuntimeProviderRecord[]> {
+    const runtime = context.modelRuntime;
+    const credentials = await runtime.listCredentials();
+    const credentialByProvider = new Map(
+      credentials.map((credential) => [credential.providerId, credential.type] as const),
+    );
     const oauthProviders = new Map(
-      this.authStorage.getOAuthProviders().map((provider) => [provider.id, provider]),
+      runtime
+        .getProviders()
+        .filter((provider) => Boolean(provider.auth.oauth))
+        .map((provider) => [provider.id, provider] as const),
     );
     const providerIds = new Set<string>([
-      ...this.modelRegistry.getAll().map((model) => model.provider),
+      ...runtime.getModels().map((model) => model.provider),
       ...oauthProviders.keys(),
-      ...this.authStorage.list(),
+      ...credentialByProvider.keys(),
     ]);
 
     return [...providerIds]
       .sort((left, right) => left.localeCompare(right))
       .map((providerId) => {
-        const auth = this.authStorage.get(providerId);
+        const storedType = credentialByProvider.get(providerId);
         const oauthProvider = oauthProviders.get(providerId);
         const apiKeySetupSupported = providerSupportsDesktopApiKeySetup(providerId);
-        const providerAuthStatus = this.modelRegistry.getProviderAuthStatus(providerId);
-        const hasAuth = providerAuthStatus.configured || this.authStorage.hasAuth(providerId);
+        const providerAuthStatus = runtime.getProviderAuthStatus(providerId);
+        const hasAuth = providerAuthStatus.configured || storedType !== undefined;
         return {
           id: providerId,
-          name: oauthProvider?.name ?? providerId,
+          name: oauthProvider?.name ?? runtime.getProvider(providerId)?.name ?? providerId,
           hasAuth,
-          authType: auth?.type ?? "none",
-          authSource: inferProviderAuthSource(auth, providerAuthStatus, apiKeySetupSupported),
+          authType: storedType ?? "none",
+          authSource: inferProviderAuthSource(storedType, providerAuthStatus, apiKeySetupSupported),
           oauthSupported: Boolean(oauthProvider),
           apiKeySetupSupported,
         };
       });
   }
 
-  private async buildModelRecords(): Promise<readonly RuntimeModelRecord[]> {
-    this.modelRegistry.refresh();
-    const registryModels = this.modelRegistry.getAll();
-    const registryKeys = new Set<string>();
-    for (const model of registryModels) {
-      registryKeys.add(catalogModelKey(model.provider, model.id));
-    }
-    const availableKeys = new Set<string>();
-    for (const model of await this.modelRegistry.getAvailable()) {
-      availableKeys.add(catalogModelKey(model.provider, model.id));
-    }
-    const providers = new Map(
-      (await this.buildProviderRecords()).map((provider) => [provider.id, provider]),
+  private async buildModelRecords(context: RuntimeContext): Promise<readonly RuntimeModelRecord[]> {
+    const runtime = context.modelRuntime;
+    const availableKeys = new Set(
+      (await runtime.getAvailable()).map((model) => `${model.provider}:${model.id}`),
     );
-    // Models that only exist in the pi.dev catalog cache (for example
-    // `deepseek/deepseek-flash`) are absent from the bundled runtime catalog, so
-    // merge them in; auth is still resolved per provider below.
-    await this.modelCatalogOverlay.refresh();
-    const models = mergeCatalogModels(registryModels, this.modelCatalogOverlay.list(), {
-      providers: new Set(providers.keys()),
-    });
+    const providers = new Map(
+      (await this.buildProviderRecords(context)).map((provider) => [provider.id, provider]),
+    );
+    const scopeOf = await resolveModelScopes(
+      context.settingsManager.getEnabledModels() ?? [],
+      runtime,
+    );
 
-    return models
+    return runtime
+      .getModels()
       .map<RuntimeModelRecord>((model) => {
         const provider = providers.get(model.provider);
-        const key = catalogModelKey(model.provider, model.id);
-        // Overlay entries carry no registry auth record, so they are available
-        // exactly when their provider is.
-        const overlayAvailable = !registryKeys.has(key) && Boolean(provider?.hasAuth);
         return {
           providerId: model.provider,
           providerName: provider?.name ?? model.provider,
           modelId: model.id,
           label: model.name,
-          available: availableKeys.has(key) || overlayAvailable,
+          available: availableKeys.has(`${model.provider}:${model.id}`),
           authType: provider?.authType ?? "none",
           reasoning: Boolean(model.reasoning),
           supportsImages: model.input.includes("image"),
+          scope: scopeOf({ providerId: model.provider, modelId: model.id }),
         };
       })
       .sort((left, right) =>
@@ -604,12 +855,9 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
       return;
     }
 
-    const providers = await this.buildProviderRecords();
-    const models = await this.buildModelRecords();
-    const hasSelectableModels = models.some(
-      (model) =>
-        model.available && currentPatterns.includes(`${model.providerId}/${model.modelId}`),
-    );
+    const providers = await this.buildProviderRecords(context);
+    const models = await this.buildModelRecords(context);
+    const hasSelectableModels = models.some((model) => model.available && model.scope !== "off");
     const candidateProviderIds =
       providerIds && providerIds.length > 0
         ? providerIds
@@ -662,6 +910,7 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
           filePath,
           baseDir: loaded?.baseDir ?? dirname(filePath),
           source: resource.metadata.source,
+          scope: resource.metadata.scope,
           enabled: resource.enabled,
           disableModelInvocation,
           slashCommand: skillSlashCommand(name),
@@ -682,29 +931,29 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     const packageMetadataCache = new Map<string, Promise<PackageMetadata>>();
     const loadedByPath = new Map(
       loadedResult.extensions.map(
-        (extension) => [resolve(extension.resolvedPath || extension.path), extension] as const,
+        (extension) =>
+          [extensionPathKey(extension.resolvedPath || extension.path), extension] as const,
       ),
     );
     const diagnosticsByPath = new Map<string, RuntimeExtensionDiagnostic[]>();
 
     for (const error of loadedResult.errors) {
-      const diagnostics = diagnosticsByPath.get(resolve(error.path)) ?? [];
+      const diagnostics = diagnosticsByPath.get(extensionPathKey(error.path)) ?? [];
       diagnostics.push({
         type: "error",
         message: error.error,
         path: error.path,
       });
-      diagnosticsByPath.set(resolve(error.path), diagnostics);
+      diagnosticsByPath.set(extensionPathKey(error.path), diagnostics);
     }
 
     const records = await Promise.all(
       resolvedExtensions.map<Promise<RuntimeExtensionRecord>>(async (resource) => {
-        const path = resolve(resource.path);
+        const path = extensionPathKey(resource.path);
         const loaded = loadedByPath.get(path);
-        const packageMetadata = await inferExtensionPackageMetadata(
-          resource.metadata,
-          packageMetadataCache,
-        );
+        const packageMetadata =
+          piAddonDisplay(path) ??
+          (await inferExtensionPackageMetadata(resource.metadata, packageMetadataCache));
         return {
           path,
           displayName: packageMetadata?.displayName ?? inferExtensionEntryName(path),
@@ -714,14 +963,11 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
           commands: loaded
             ? [...loaded.commands.keys()].sort((left, right) => left.localeCompare(right))
             : [],
-          tools: loaded
-            ? [...loaded.tools.values()]
-                .map((tool) => tool.definition.name)
-                .sort((left, right) => left.localeCompare(right))
-            : [],
+          tools: loaded ? describeTools(loaded.tools) : [],
           flags: loaded
             ? [...loaded.flags.keys()].sort((left, right) => left.localeCompare(right))
             : [],
+          flagDetails: loaded ? describeFlags(loaded.flags) : [],
           shortcuts: loaded
             ? [...loaded.shortcuts.keys()].sort((left, right) => left.localeCompare(right))
             : [],
@@ -729,12 +975,12 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
         };
       }),
     );
-    const resolvedRecordPaths = new Set(records.map((record) => resolve(record.path)));
+    const resolvedRecordPaths = new Set(records.map((record) => extensionPathKey(record.path)));
     const inlineRecords = loadedResult.extensions
       .filter(
         (extension) =>
           extension.path.startsWith("<inline:") &&
-          !resolvedRecordPaths.has(resolve(extension.path)),
+          !resolvedRecordPaths.has(extensionPathKey(extension.path)),
       )
       .map((extension) => this.buildInlineExtensionRecord(extension));
     records.push(...inlineRecords);
@@ -749,12 +995,12 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
   private buildInlineExtensionRecord(
     extension: ReturnType<DefaultResourceLoader["getExtensions"]>["extensions"][number],
   ): RuntimeExtensionRecord {
-    const metadata = inlineExtensionMetadataForPath(extension.path, this.inlineExtensionMetadata);
+    const builtin = findBuiltinExtension(this.builtinExtensions, extension.path);
     return {
       path: extension.path,
-      displayName: metadata.displayName,
-      ...(metadata.description ? { description: metadata.description } : {}),
-      enabled: true,
+      displayName: builtin?.displayName ?? extension.path,
+      ...(builtin?.description ? { description: builtin.description } : {}),
+      enabled: builtin ? this.isBuiltinExtensionEnabled(builtin.name) : true,
       sourceInfo: {
         path: extension.path,
         source: "builtin",
@@ -762,10 +1008,9 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
         origin: "top-level",
       },
       commands: [...extension.commands.keys()].sort((left, right) => left.localeCompare(right)),
-      tools: [...extension.tools.values()]
-        .map((tool) => tool.definition.name)
-        .sort((left, right) => left.localeCompare(right)),
+      tools: describeTools(extension.tools),
       flags: [...extension.flags.keys()].sort((left, right) => left.localeCompare(right)),
+      flagDetails: describeFlags(extension.flags),
       shortcuts: [...extension.shortcuts.keys()].sort((left, right) => left.localeCompare(right)),
       diagnostics: [],
     };
@@ -868,6 +1113,10 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     scope: ResourceScope,
     origin: PathMetadata["origin"],
   ): string {
+    // pi's add-ons are named by their `builtin:<name>` path, as pi's own `pi config` writes them.
+    if (metadata.source === "builtin") {
+      return filePath;
+    }
     if (origin === "package") {
       const baseDir = metadata.baseDir ?? dirname(filePath);
       return relative(baseDir, filePath);
@@ -886,6 +1135,22 @@ async function readJsonRecord(filePath: string): Promise<Record<string, unknown>
   } catch {
     return {};
   }
+}
+
+function throwGlobalSettingsError(
+  errors: readonly { readonly scope: string; readonly error: unknown }[],
+): void {
+  const failure = errors.find((entry) => entry.scope === "global");
+  if (failure) throw failure.error;
+}
+
+function isCodemodeToolEntry(entry: string): boolean {
+  return entry === "+codemode" || entry === "codemode";
+}
+
+/** `builtin:<name>` names one of pi's add-ons, not a file, so it is compared as is. */
+function extensionPathKey(path: string): string {
+  return isBuiltinExtensionPath(path) ? path : resolve(path);
 }
 
 function replaceResourcePattern(
@@ -993,7 +1258,7 @@ async function readPackageMetadata(packageRoot: string): Promise<PackageMetadata
 }
 
 const DESKTOP_API_KEY_PROVIDER_IDS = new Set([
-  "azure-openai-responses",
+  "azure",
   "cerebras",
   "google",
   "groq",
@@ -1015,77 +1280,98 @@ function providerSupportsDesktopApiKeySetup(providerId: string): boolean {
   return DESKTOP_API_KEY_PROVIDER_IDS.has(providerId);
 }
 
-type PiOAuthLoginCallbacks = Parameters<AuthStorage["login"]>[1];
+/** The option id pi's sign-in choices use for browser login (Anthropic, OpenAI Codex, Radius). */
+const BROWSER_LOGIN_METHOD = "browser";
 
-function toPiOAuthLoginCallbacks(callbacks: RuntimeLoginCallbacks): PiOAuthLoginCallbacks {
+function toAuthInteraction(callbacks: RuntimeLoginCallbacks): LoginInteraction {
   return {
-    onAuth: (info) => {
-      Promise.resolve(callbacks.onAuth(info)).catch((error: unknown) => {
-        console.error("OAuth authorization callback failed", error);
-      });
-    },
-    onDeviceCode: (info) => {
-      Promise.resolve(
-        callbacks.onAuth({
-          url: info.verificationUri,
-          instructions: [
-            `Enter code: ${info.userCode}`,
-            info.expiresInSeconds ? `Expires in ${info.expiresInSeconds} seconds.` : undefined,
-          ]
-            .filter((line): line is string => Boolean(line))
-            .join("\n"),
-        }),
-      ).catch((error: unknown) => {
-        console.error("OAuth device-code callback failed", error);
-      });
-    },
-    onPrompt: callbacks.onPrompt,
-    onSelect: async (prompt) => {
-      const defaultOption = prompt.options[0];
-      const choice = await callbacks.onPrompt({
-        message: `${prompt.message}\n${prompt.options.map((option, index) => `${index + 1}. ${option.label}`).join("\n")}`,
-        allowEmpty: true,
-        ...(defaultOption ? { placeholder: defaultOption.label } : {}),
-      });
-      const normalizedChoice = choice.trim();
-      if (!normalizedChoice) {
-        return defaultOption?.id;
-      }
-      const selectedIndex = Number.parseInt(normalizedChoice, 10);
-      if (
-        Number.isInteger(selectedIndex) &&
-        selectedIndex >= 1 &&
-        selectedIndex <= prompt.options.length
-      ) {
-        return prompt.options[selectedIndex - 1]?.id;
-      }
-      return prompt.options.find(
-        (option) => option.id === normalizedChoice || option.label === normalizedChoice,
-      )?.id;
-    },
-    ...(callbacks.onProgress
-      ? {
-          onProgress: (message: string) => {
-            Promise.resolve(callbacks.onProgress?.(message)).catch((error: unknown) => {
-              console.error("OAuth progress callback failed", error);
-            });
-          },
-        }
-      : {}),
-    ...(callbacks.onManualCodeInput ? { onManualCodeInput: callbacks.onManualCodeInput } : {}),
     ...(callbacks.signal ? { signal: callbacks.signal } : {}),
+    prompt: async (prompt) => {
+      if (prompt.type === "select") {
+        // pi's sign-ins open with "browser or headless"; pi-gui always runs where the browser is.
+        const browser = prompt.options.find((option) => option.id === BROWSER_LOGIN_METHOD);
+        if (browser) return browser.id;
+        const defaultOption = prompt.options[0];
+        const choice = await callbacks.onPrompt({
+          message: `${prompt.message}\n${prompt.options
+            .map((option, index) => `${index + 1}. ${option.label}`)
+            .join("\n")}`,
+          allowEmpty: true,
+          ...(defaultOption ? { placeholder: defaultOption.label } : {}),
+        });
+        const normalizedChoice = choice.trim();
+        if (!normalizedChoice) {
+          return defaultOption?.id ?? "";
+        }
+        const selectedIndex = Number.parseInt(normalizedChoice, 10);
+        if (
+          Number.isInteger(selectedIndex) &&
+          selectedIndex >= 1 &&
+          selectedIndex <= prompt.options.length
+        ) {
+          return prompt.options[selectedIndex - 1]?.id ?? normalizedChoice;
+        }
+        return (
+          prompt.options.find(
+            (option) => option.id === normalizedChoice || option.label === normalizedChoice,
+          )?.id ?? normalizedChoice
+        );
+      }
+      if (prompt.type === "manual_code" && callbacks.onManualCodeInput) {
+        return callbacks.onManualCodeInput();
+      }
+      return callbacks.onPrompt({
+        message: prompt.message,
+        allowEmpty: false,
+        ...(prompt.placeholder ? { placeholder: prompt.placeholder } : {}),
+      });
+    },
+    notify: (event) => {
+      if (event.type === "auth_url") {
+        Promise.resolve(
+          callbacks.onAuth({
+            url: event.url,
+            ...(event.instructions ? { instructions: event.instructions } : {}),
+          }),
+        ).catch((error: unknown) => {
+          console.error("OAuth authorization callback failed", error);
+        });
+        return;
+      }
+      if (event.type === "device_code") {
+        Promise.resolve(
+          callbacks.onAuth({
+            url: event.verificationUri,
+            instructions: [
+              `Enter code: ${event.userCode}`,
+              event.expiresInSeconds ? `Expires in ${event.expiresInSeconds} seconds.` : undefined,
+            ]
+              .filter((line): line is string => Boolean(line))
+              .join("\n"),
+          }),
+        ).catch((error: unknown) => {
+          console.error("OAuth device-code callback failed", error);
+        });
+        return;
+      }
+      if (event.type === "progress" || event.type === "info") {
+        Promise.resolve(callbacks.onProgress?.(event.message)).catch((error: unknown) => {
+          console.error("OAuth progress callback failed", error);
+        });
+      }
+    },
   };
 }
 
 function inferProviderAuthSource(
-  auth: { readonly type: "oauth" | "api_key" } | undefined,
-  providerAuthStatus: AuthStatus,
+  storedType: StoredCredentialType | undefined,
+  providerAuthStatus: ProviderAuthStatus,
   apiKeySetupSupported: boolean,
 ): "none" | "oauth" | "auth_file" | "env" | "external" {
-  if (auth?.type === "oauth") {
+  if (storedType === "oauth") {
     return "oauth";
   }
-  if (auth?.type === "api_key") {
+  if (storedType === "api_key") {
     return "auth_file";
   }
   switch (providerAuthStatus.source) {
@@ -1113,15 +1399,6 @@ function toRuntimeSourceInfo(path: string, metadata: PathMetadata): RuntimeSourc
     origin: metadata.origin,
     ...(metadata.baseDir ? { baseDir: metadata.baseDir } : {}),
   };
-}
-
-function inlineExtensionMetadataForPath(
-  path: string,
-  metadata: readonly RuntimeInlineExtensionMetadata[],
-): RuntimeInlineExtensionMetadata {
-  const match = /^<inline:(\d+)>$/.exec(path);
-  const index = match?.[1] ? Number.parseInt(match[1], 10) - 1 : -1;
-  return metadata[index] ?? { displayName: path };
 }
 
 function titleForResourceKind(kind: ToggleableResourceKind): string {
@@ -1167,4 +1444,45 @@ function firstNonEmptyLine(value: string): string | undefined {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .find(Boolean);
+}
+
+/** pi's own tools (its `allToolNames`, which pi does not export). An extension may replace one. */
+const PI_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "read",
+  "bash",
+  "powershell",
+  "edit",
+  "write",
+  "grep",
+  "find",
+  "ls",
+]);
+
+function describeTools(
+  tools: ReadonlyMap<string, { definition: { name: string; label?: unknown } }>,
+): RuntimeExtensionTool[] {
+  return [...tools.values()]
+    .map(({ definition }) => ({
+      name: definition.name,
+      // pi does not check the label, so an untyped extension can leave it out.
+      label: typeof definition.label === "string" ? definition.label : "",
+      replacesPiTool: PI_TOOL_NAMES.has(definition.name),
+    }))
+    .sort((left, right) => left.name.localeCompare(right.name));
+}
+
+function describeFlags(
+  flags: ReadonlyMap<
+    string,
+    { description?: string; type: "boolean" | "string"; default?: boolean | string }
+  >,
+): RuntimeExtensionFlag[] {
+  return [...flags.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([name, flag]) => ({
+      name,
+      ...(flag.description ? { description: flag.description } : {}),
+      type: flag.type,
+      ...(flag.default !== undefined ? { default: flag.default } : {}),
+    }));
 }

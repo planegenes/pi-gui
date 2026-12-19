@@ -5,6 +5,9 @@ on:
     branches:
       - main
   pull_request:
+  # Manual trigger for the build/package jobs (Linux and Windows packages are
+  # built here), usable from any branch or tag via the "Run workflow" button.
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -24,8 +27,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Require every CI job to succeed
@@ -37,11 +40,11 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -68,11 +71,11 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -84,14 +87,37 @@ jobs:
         run: pnpm --filter @pi-gui/website run build
 
   desktop-core:
-    runs-on: macos-latest
+    name: desktop-core
+    if: ${{ always() }}
+    needs: desktop-core-shards
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Require every Core shard to succeed
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/check-ci-results.mjs --core-shards
+
+  desktop-core-shards:
+    name: Desktop Core (${{ matrix.shard }}/4)
+    # PRs run Core on Linux, which doesn't queue behind the account's few macOS slots.
+    # Pushes to main keep macOS coverage.
+    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'macos-latest' }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -99,27 +125,55 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      - name: Desktop Core
-        run: pnpm --filter @pi-gui/desktop run test:e2e:ci:mac
+      - name: Desktop Core (macOS)
+        if: ${{ runner.os == 'macOS' }}
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/apps/desktop/test-results/core-report.json
+        run: pnpm --filter @pi-gui/desktop run test:e2e:ci:mac --shard=${{ matrix.shard }}/4 --reporter=line,json
 
-      - name: Upload failure artifacts
-        if: failure()
-        uses: actions/upload-artifact@v4
+      - name: Install Linux display dependencies
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb openbox libnotify4
+          # The runner pipes crashes to systemd-coredump with an unlimited size, ignoring
+          # ulimit. A test that crashes a renderer then stalls quit while its multi-terabyte
+          # sparse address space is streamed out, so write plain core files, which ulimit -c 0 blocks.
+          sudo sysctl -w kernel.core_pattern=core
+
+      - name: Desktop Core (Linux)
+        if: ${{ runner.os == 'Linux' }}
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/apps/desktop/test-results/core-report.json
+          PI_APP_TEST_WORKERS: "2"
+        # Openbox answers X11 maximize requests, which some window specs depend on.
+        run: >-
+          xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24"
+          sh -c 'openbox >/dev/null 2>&1 & exec "$@"' sh
+          pnpm --filter @pi-gui/desktop run test:e2e:core --shard=${{ matrix.shard }}/4 --reporter=line,json
+
+      - name: Summarize Core timing
+        if: ${{ !cancelled() }}
+        run: node .github/scripts/summarize-playwright-trend.mjs apps/desktop/test-results/core-report.json apps/desktop/test-results/core-summary.json
+
+      - name: Upload Core results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
         with:
-          name: desktop-core-test-results
+          name: desktop-core-test-results-${{ matrix.shard }}
           path: apps/desktop/test-results/
           retention-days: 7
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   desktop-package-linux:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -156,7 +210,7 @@ jobs:
             --output apps/desktop/release-candidate
 
       - name: Upload immutable Linux CI candidate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-release-linux-${{ github.sha }}
           path: apps/desktop/release-candidate/
@@ -166,7 +220,7 @@ jobs:
 
       - name: Upload Linux package proof
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-linux-package-proof-${{ github.sha }}
           path: apps/desktop/release-proof/linux/
@@ -177,11 +231,11 @@ jobs:
     runs-on: windows-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm

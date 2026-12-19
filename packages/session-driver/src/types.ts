@@ -1,3 +1,10 @@
+import type { SessionUsageSnapshot } from "./usage.js";
+import type {
+  SessionTranscriptCard,
+  SessionTranscriptCustomMessage,
+  SessionTranscriptPin,
+} from "./transcript.js";
+
 export type WorkspaceId = string;
 export type SessionId = string;
 export type RunId = string;
@@ -27,6 +34,13 @@ export interface SessionQueuedMessage {
   readonly updatedAt: Timestamp;
 }
 
+/**
+ * How the newest assistant reply ended, from pi's stop reason: "completed" for a normal
+ * stop, "stopped" when the run was aborted (including a user stop), "failed" for an
+ * error, "incomplete" when it was cut off by length or ended on a tool call.
+ */
+export type SessionRunOutcome = "completed" | "stopped" | "failed" | "incomplete";
+
 export interface SessionSnapshot {
   readonly ref: SessionRef;
   readonly workspace: WorkspaceRef;
@@ -38,6 +52,9 @@ export interface SessionSnapshot {
   readonly config?: SessionConfig;
   readonly runningRunId?: RunId;
   readonly queuedMessages?: readonly SessionQueuedMessage[];
+  readonly usage?: SessionUsageSnapshot;
+  /** Absent until the session has an assistant reply. */
+  readonly lastRunOutcome?: SessionRunOutcome;
 }
 
 export interface SessionImageAttachment {
@@ -67,6 +84,8 @@ export type SessionTreeNodeKind =
   | "message"
   | "thinking_level_change"
   | "model_change"
+  | "usage"
+  | "context_edit"
   | "compaction"
   | "branch_summary"
   | "custom"
@@ -84,11 +103,16 @@ export interface SessionTreeNodeSnapshot {
   readonly customType?: string;
   readonly title: string;
   readonly preview?: string;
-  readonly children: readonly SessionTreeNodeSnapshot[];
 }
 
+/**
+ * The session tree as a flat list, in depth-first order: every parent comes before its
+ * children, and siblings run oldest first. A node whose parentId is null, its own id, or not
+ * in the list is a root. It is flat on purpose: Electron's contextBridge refuses values nested more than
+ * 1000 levels deep, and a nested tree gains a level per entry on its longest path.
+ */
 export interface SessionTreeSnapshot {
-  readonly roots: readonly SessionTreeNodeSnapshot[];
+  readonly nodes: readonly SessionTreeNodeSnapshot[];
   readonly leafId: string | null;
 }
 
@@ -113,13 +137,23 @@ export interface SessionMessageInput {
   readonly text: string;
   readonly attachments?: readonly SessionAttachment[];
   readonly deliverAs?: SessionMessageDeliveryMode;
+  /**
+   * Refuse the message unless it runs a command an extension registered. Set for commands
+   * that come from an extension's button, so a button can never start a model turn.
+   */
+  readonly extensionCommandOnly?: boolean;
 }
 
 export interface CreateSessionOptions {
   readonly title?: string;
   readonly initialModel?: SessionModelSelection;
   readonly initialThinkingLevel?: string;
+  /** Values for flags the session's extensions registered, applied when pi loads them. */
+  readonly extensionFlagValues?: ExtensionFlagValues;
 }
+
+/** Extension flag values by flag name, as `pi --name` (boolean) or `pi --name value` (string). */
+export type ExtensionFlagValues = Readonly<Record<string, boolean | string>>;
 
 export type ForkPosition = "before" | "at" | "after";
 
@@ -139,6 +173,8 @@ export interface ForkSessionOptions {
   readonly position?: ForkPosition;
   /** Optional title for the forked session. Defaults to the source session title. */
   readonly title?: string;
+  /** Flag values for the fork's pi session, normally the ones the source started with. */
+  readonly extensionFlagValues?: ExtensionFlagValues;
 }
 
 export interface ForkSessionResult {
@@ -167,6 +203,26 @@ export interface SessionUpdatedEvent extends SessionEventBase {
 export interface AssistantDeltaEvent extends SessionEventBase {
   readonly type: "assistantDelta";
   readonly text: string;
+}
+
+/** Finalizes one assistant message while the containing run may continue. */
+export interface AssistantMessageEndedEvent extends SessionEventBase {
+  readonly type: "assistantMessageEnded";
+}
+
+/** Identifies the immediately preceding ended assistant message after Pi persists it. */
+export interface AssistantMessagePersistedEvent extends SessionEventBase {
+  readonly type: "assistantMessagePersisted";
+  readonly sourceMessageId: string;
+}
+
+/**
+ * A persisted transcript item that arrives outside the assistant stream: an extension's custom
+ * message, card or pin. `item.id` matches the item a later reload projects.
+ */
+export interface TranscriptItemAppendedEvent extends SessionEventBase {
+  readonly type: "transcriptItemAppended";
+  readonly item: SessionTranscriptCustomMessage | SessionTranscriptCard | SessionTranscriptPin;
 }
 
 export interface QueuedMessageStartedEvent extends SessionEventBase {
@@ -296,6 +352,11 @@ export type HostUiRequest =
   | {
       readonly kind: "reset";
       readonly requestId: string;
+    }
+  | {
+      /** pi closed the dialog with this `requestId` itself, such as a sign-in that finished. */
+      readonly kind: "dismiss";
+      readonly requestId: string;
     };
 
 export interface HostUiRequestEvent extends SessionEventBase {
@@ -317,6 +378,9 @@ export type SessionDriverEvent =
   | SessionOpenedEvent
   | SessionUpdatedEvent
   | AssistantDeltaEvent
+  | AssistantMessageEndedEvent
+  | AssistantMessagePersistedEvent
+  | TranscriptItemAppendedEvent
   | QueuedMessageStartedEvent
   | ToolStartedEvent
   | ToolUpdatedEvent
@@ -329,27 +393,6 @@ export type SessionDriverEvent =
 
 export type SessionEventListener = (event: SessionDriverEvent) => void | Promise<void>;
 export type Unsubscribe = () => void;
-
-/**
- * A directory pi has been used in, as recorded by pi's own session store. The
- * desktop sidebar offers these as project folders that are not open yet.
- */
-export interface DiscoveredPiProject {
-  /** Working directory recorded by pi, as stored (not normalized for display). */
-  readonly path: string;
-  /** Folder name shown in the sidebar. */
-  readonly name: string;
-  /** Sessions pi recorded for this directory; 0 for history-only entries. */
-  readonly sessionCount: number;
-  /** ISO timestamp of the most recent activity, when pi recorded one. */
-  readonly lastUsedAt: string | undefined;
-}
-
-export interface DiscoverPiProjectsResult {
-  readonly projects: readonly DiscoveredPiProject[];
-  /** When the scan ran, so callers can age out cached results. */
-  readonly scannedAt: string;
-}
 
 export interface SessionDriver {
   createSession(workspace: WorkspaceRef, options?: CreateSessionOptions): Promise<SessionSnapshot>;
@@ -381,4 +424,17 @@ export interface SessionDriver {
   respondToHostUiRequest(sessionRef: SessionRef, response: HostUiResponse): Promise<void>;
   subscribe(sessionRef: SessionRef, listener: SessionEventListener): Unsubscribe;
   closeSession(sessionRef: SessionRef): Promise<void>;
+}
+
+export interface SessionSchemaInfo {
+  /**
+   * The session file's header version. `undefined` when the file has no
+   * readable session header (e.g. missing/corrupt), in which case skew cannot
+   * be determined and is assumed absent.
+   */
+  readonly fileSchemaVersion: number | undefined;
+  /** The bundled runtime's schema version. */
+  readonly runtimeSchemaVersion: number;
+  /** True when the file was written by a newer pi than the bundled runtime. */
+  readonly writtenByNewerRuntime: boolean;
 }

@@ -12,7 +12,7 @@ import {
   nextCompressionAttempt,
   type CompressionAttempt,
   type ImageSize,
-} from "../../src/background-image-compression";
+} from "../../src/features/settings/background-image-compression";
 
 const SCREEN: ImageSize = { width: 1920, height: 1080 };
 
@@ -65,9 +65,9 @@ test("starts at high quality and shrinks the image only after the quality floor"
 
   const qualities = attempts.map((attempt) => attempt.quality);
   expect(qualities.slice(0, 4)).toEqual([90, 85, 80, BACKGROUND_IMAGE_QUALITY_FLOOR]);
-  expect(
-    qualities.slice(4).every((quality) => quality === BACKGROUND_IMAGE_QUALITY_FLOOR),
-  ).toBe(true);
+  expect(qualities.slice(4).every((quality) => quality === BACKGROUND_IMAGE_QUALITY_FLOOR)).toBe(
+    true,
+  );
 
   // Quality is spent first: the first four attempts share one size.
   const firstSizes = new Set(
@@ -76,7 +76,10 @@ test("starts at high quality and shrinks the image only after the quality floor"
   expect(firstSizes.size).toBe(1);
 
   // Then the dimensions step down by the fixed factor, keeping the aspect ratio.
-  const [, , , firstShrink, secondShrink] = attempts;
+  // The four quality rungs above all sit at the entry size, so shrinking starts
+  // on the fifth attempt.
+  const firstShrink = attempts[4];
+  const secondShrink = attempts[5];
   expect(firstShrink?.width).toBe(Math.round(2160 * BACKGROUND_IMAGE_DIMENSION_STEP));
   expect(secondShrink?.width).toBe(
     Math.round((firstShrink?.width ?? 0) * BACKGROUND_IMAGE_DIMENSION_STEP),
@@ -90,11 +93,11 @@ test("stops once the long edge would fall under the floor", () => {
   const attempts = walkLadder({ width: 4000, height: 3000 });
   const last = attempts[attempts.length - 1];
   expect(last).toBeDefined();
-  expect(Math.max(last!.width, last!.height)).toBeGreaterThanOrEqual(BACKGROUND_IMAGE_MIN_LONG_EDGE);
-
-  const shrunk = Math.round(
-    Math.max(last!.width, last!.height) * BACKGROUND_IMAGE_DIMENSION_STEP,
+  expect(Math.max(last!.width, last!.height)).toBeGreaterThanOrEqual(
+    BACKGROUND_IMAGE_MIN_LONG_EDGE,
   );
+
+  const shrunk = Math.round(Math.max(last!.width, last!.height) * BACKGROUND_IMAGE_DIMENSION_STEP);
   expect(shrunk).toBeLessThan(BACKGROUND_IMAGE_MIN_LONG_EDGE);
   expect(nextCompressionAttempt(last!, attempts.length - 1)).toBeNull();
 });
@@ -111,5 +114,7 @@ test("formats byte sizes for the dialog copy", () => {
   expect(formatByteSize(10 * 1024 * 1024)).toBe("10.0 MB");
   expect(formatByteSize(18 * 1024 * 1024 + 512 * 1024)).toBe("18.5 MB");
   expect(formatByteSize(512 * 1024)).toBe("512 KB");
-  expect(formatByteSize(0)).toBe("0 KB");
+  // A sub-KB size still reads as a whole KB: "0 KB" would describe a valid image
+  // as empty.
+  expect(formatByteSize(0)).toBe("1 KB");
 });

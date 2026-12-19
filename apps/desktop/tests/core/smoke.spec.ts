@@ -1,13 +1,34 @@
 import { basename } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
+  addWorkspaceViaIpc,
+  chooseThreadGrouping,
   createSessionViaIpc,
+  getDesktopState,
   getSelectedTranscript,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
   waitForWorkspaceByPath,
 } from "../helpers/electron-app";
+
+test("adds a workspace to an empty launched app", async () => {
+  const userDataDir = await makeUserDataDir();
+  const workspacePath = await makeWorkspace("launch-diagnostic-workspace");
+  const harness = await launchDesktop(userDataDir, { testMode: "background" });
+
+  try {
+    const window = await harness.firstWindow();
+    await expect.poll(async () => (await getDesktopState(window)).workspaces).toEqual([]);
+
+    await addWorkspaceViaIpc(window, workspacePath);
+
+    const workspace = await waitForWorkspaceByPath(window, workspacePath);
+    await expect(window.getByTestId("workspace-list")).toContainText(workspace.name);
+  } finally {
+    await harness.close();
+  }
+});
 
 test("boots an existing workspace and starts a new thread through the real UI", async () => {
   const userDataDir = await makeUserDataDir();
@@ -23,7 +44,10 @@ test("boots an existing workspace and starts a new thread through the real UI", 
 
     await waitForWorkspaceByPath(window, workspacePath);
     await expect(window.getByTestId("workspace-list")).toContainText(basename(workspacePath));
-    await window.getByRole("complementary").getByRole("button", { name: "New thread" }).click();
+    await window
+      .getByRole("complementary")
+      .getByRole("button", { name: "New thread", exact: true })
+      .click();
 
     const prompt = window.getByLabel("New thread prompt");
     await expect(prompt).toBeVisible();
@@ -33,7 +57,7 @@ test("boots an existing workspace and starts a new thread through the real UI", 
 
     await window.getByRole("button", { name: "Start thread" }).click();
 
-    await expect(window.locator(".topbar__session")).toHaveText(/\S+/);
+    await expect(window.locator(".chat-header__title")).toHaveText(/\S+/);
     await expect(window.getByTestId("composer")).toBeFocused();
     await expect
       .poll(
@@ -68,10 +92,10 @@ test("aligns workspace names with session titles in the sidebar gutter", async (
     await waitForWorkspaceByPath(window, workspacePath);
     await expect(window.getByTestId("workspace-list")).toContainText(basename(workspacePath));
     await createSessionViaIpc(window, workspacePath, "Aligned session");
+    await chooseThreadGrouping(window, "workspace");
 
-    const workspaceGroup = window.locator(".workspace-group").first();
-    const workspaceName = workspaceGroup.locator(".workspace-row__name");
-    const sessionTitle = workspaceGroup.locator(".session-row__title", {
+    const workspaceName = window.locator(".workspace-row__name").first();
+    const sessionTitle = window.locator(".session-row__title", {
       hasText: "Aligned session",
     });
 

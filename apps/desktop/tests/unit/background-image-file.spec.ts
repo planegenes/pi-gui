@@ -2,11 +2,11 @@ import { mkdtemp, readdir, stat, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { MAX_BACKGROUND_IMAGE_BYTES } from "../../src/background-image";
+import { MAX_BACKGROUND_IMAGE_BYTES } from "../../contracts/background-image";
 import {
   BackgroundImageFileStore,
   MAX_COMPRESSIBLE_BACKGROUND_IMAGE_BYTES,
-} from "../../electron/background-image-file";
+} from "../../electron/platform/background-image-file";
 
 async function makeStore(): Promise<{ store: BackgroundImageFileStore; dir: string }> {
   const userDataDir = await mkdtemp(join(tmpdir(), "pi-gui-background-image-"));

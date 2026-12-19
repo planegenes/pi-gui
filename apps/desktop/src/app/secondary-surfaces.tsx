@@ -1,28 +1,42 @@
-import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import type { RuntimeSnapshot } from "@pi-gui/session-driver/runtime-types";
-import type { AppView, DesktopAppState, WorkspaceRecord } from "../desktop-state";
+import type { AppView, DesktopAppState, WorkspaceRecord } from "../../contracts/desktop-state";
 import { updateSnapshot } from "./desktop-app-state";
-import { getEffectiveModelRuntime } from "../model-settings";
+import { getEffectiveModelRuntime } from "../features/settings/model-settings";
 import {
   type CustomProviderConfig,
   type DesktopNotificationPermissionStatus,
   type OversizedBackgroundImage,
-} from "../ipc";
-import { SkillsView } from "../skills-view";
-import { ExtensionsView } from "../extensions-view";
-import { SettingsView, type SettingsSection } from "../settings-view";
-import { SecondarySurface } from "../secondary-surface";
-import type { BackgroundImageSettings, BackgroundImageSourceStatus } from "../background-image";
+} from "../../contracts/ipc";
+import { CustomizePage } from "../features/extensions/customize-page";
+import { SettingsView, type SettingsSection } from "../features/settings/settings-view";
+import {
+  CUSTOMIZE_SECTION_ID,
+  SETTINGS_SECTIONS,
+  settingsNavItems,
+} from "../features/settings/settings-sections";
+import { SettingsSelect } from "../features/settings/settings-controls";
+import type { McpSettingsActions } from "../features/settings/settings-mcp-section";
+import { useTranslation } from "../i18n";
+import type {
+  BackgroundImageSettings,
+  BackgroundImageSourceStatus,
+} from "../../contracts/background-image";
 import {
   base64ToBlob,
   blobToBase64,
   compressBackgroundImage,
   currentScreenSize,
-} from "../background-image-compression";
-import { BackgroundImageCompressionDialog } from "../background-image-compression-dialog";
-import { useTranslation } from "../i18n";
-
-const settingsNavIds = ["appearance", "general", "providers", "models", "notifications"] as const;
+} from "../features/settings/background-image-compression";
+import { BackgroundImageCompressionDialog } from "../features/settings/background-image-compression-dialog";
+import { SecondarySurface } from "./secondary-surface";
 
 interface SecondarySurfacesProps {
   readonly api: NonNullable<typeof window.piApp>;
@@ -40,6 +54,8 @@ interface SecondarySurfacesProps {
   readonly onSelectExtensionsWorkspace: (workspaceId: string) => void;
   readonly backgroundImageSourceStatus: BackgroundImageSourceStatus;
   readonly onBack: () => void;
+  /** Settings and the Skills and extensions page are separate app views. */
+  readonly onSelectView: (view: Extract<AppView, "settings" | "skills" | "extensions">) => void;
   readonly onTrySkill: (command: string) => void;
 }
 
@@ -59,22 +75,20 @@ export function SecondarySurfaces({
   onSelectExtensionsWorkspace,
   backgroundImageSourceStatus,
   onBack,
+  onSelectView,
   onTrySkill,
 }: SecondarySurfacesProps) {
-  const [notificationPermissionStatus, setNotificationPermissionStatus] =
-    useState<DesktopNotificationPermissionStatus>("unknown");
-  const [notificationPermissionPending, setNotificationPermissionPending] = useState(false);
   const { t } = useTranslation();
-  // Labels are rebuilt on every render so they follow a language change without
-  // a remount; the ids stay stable for `onSelectNav`.`
-  const settingsNav = settingsNavIds.map((id) => ({ id, label: t(`settings.nav.${id}`) }));
+  // Rebuilt only when the locale changes, so the nav list keeps a stable identity.
+  const navItems = useMemo(() => settingsNavItems(t), [t]);
   const [backgroundImageError, setBackgroundImageError] = useState<string>();
-  // Set when the picked file is too large to copy as-is; the dialog below asks
-  // whether to cache a compressed copy instead.
   const [oversizedBackgroundImage, setOversizedBackgroundImage] =
     useState<OversizedBackgroundImage>();
   const [compressingBackgroundImage, setCompressingBackgroundImage] = useState(false);
   const [compressionError, setCompressionError] = useState<string>();
+  const [notificationPermissionStatus, setNotificationPermissionStatus] =
+    useState<DesktopNotificationPermissionStatus>("unknown");
+  const [notificationPermissionPending, setNotificationPermissionPending] = useState(false);
 
   const settingsWorkspace = settingsWorkspaceId
     ? rootWorkspaceOptions.find((workspace) => workspace.id === settingsWorkspaceId)
@@ -209,7 +223,7 @@ export function SecondarySurfaces({
     apiKey: string,
   ): Promise<string | undefined> => {
     if (!settingsWorkspace) {
-      return "Select a workspace first.";
+      return t("settings.selectWorkspaceFirst");
     }
     const state = await updateSnapshot(setSnapshot, () =>
       api.setProviderApiKey(settingsWorkspace.id, providerId, apiKey),
@@ -219,7 +233,7 @@ export function SecondarySurfaces({
 
   const handleRemoveProviderApiKey = async (providerId: string): Promise<string | undefined> => {
     if (!settingsWorkspace) {
-      return "Select a workspace first.";
+      return t("settings.selectWorkspaceFirst");
     }
     const state = await updateSnapshot(setSnapshot, () =>
       api.logoutProvider(settingsWorkspace.id, providerId),
@@ -231,7 +245,7 @@ export function SecondarySurfaces({
     config: CustomProviderConfig,
   ): Promise<string | undefined> => {
     if (!settingsWorkspace) {
-      return "Select a workspace first.";
+      return t("settings.selectWorkspaceFirst");
     }
     const state = await updateSnapshot(setSnapshot, () =>
       api.setCustomProvider(settingsWorkspace.id, config),
@@ -241,12 +255,35 @@ export function SecondarySurfaces({
 
   const handleDeleteCustomProvider = async (providerId: string): Promise<string | undefined> => {
     if (!settingsWorkspace) {
-      return "Select a workspace first.";
+      return t("settings.selectWorkspaceFirst");
     }
     const state = await updateSnapshot(setSnapshot, () =>
       api.deleteCustomProvider(settingsWorkspace.id, providerId),
     );
     return state.lastError;
+  };
+
+  const updateSettingsWorkspace = async (
+    update: (workspaceId: string) => Promise<DesktopAppState>,
+  ): Promise<string | undefined> => {
+    if (!settingsWorkspace) {
+      return t("settings.selectWorkspaceFirst");
+    }
+    const state = await updateSnapshot(setSnapshot, () => update(settingsWorkspace.id));
+    return state.lastError;
+  };
+
+  const mcpActions: McpSettingsActions = {
+    onAddServer: (server) =>
+      updateSettingsWorkspace((workspaceId) => api.addMcpServer(workspaceId, server)),
+    onRemoveServer: (name) =>
+      updateSettingsWorkspace((workspaceId) => api.removeMcpServer(workspaceId, name)),
+    onSetServerEnabled: (scope, name, enabled) =>
+      updateSettingsWorkspace((workspaceId) =>
+        api.setMcpServerEnabled(workspaceId, scope, name, enabled),
+      ),
+    onSetCodemodeAlwaysOn: (alwaysOn) =>
+      updateSettingsWorkspace((workspaceId) => api.setCodemodeAlwaysOn(workspaceId, alwaysOn)),
   };
 
   const handleToggleSkill = (filePath: string, enabled: boolean) => {
@@ -293,32 +330,6 @@ export function SecondarySurfaces({
     void updateSnapshot(setSnapshot, () => api.setThemeMode(mode)).catch((error: unknown) => {
       console.error("[renderer] setThemeMode failed", error);
     });
-  };
-
-  const handleSetThemePresetId = (presetId: DesktopAppState["themePresetId"]) => {
-    void updateSnapshot(setSnapshot, () => api.setThemePresetId(presetId)).catch(
-      (error: unknown) => {
-        console.error("[renderer] setThemePresetId failed", error);
-      },
-    );
-  };
-
-  const handleSetNotificationPreferences = (
-    preferences: Partial<DesktopAppState["notificationPreferences"]>,
-  ) => {
-    void updateSnapshot(setSnapshot, () => api.setNotificationPreferences(preferences)).catch(
-      (error: unknown) => {
-        console.error("[renderer] setNotificationPreferences failed", error);
-      },
-    );
-  };
-
-  const handleSetIntegratedTerminalShell = (shellPath: string) => {
-    void updateSnapshot(setSnapshot, () => api.setIntegratedTerminalShell(shellPath)).catch(
-      (error: unknown) => {
-        console.error("[renderer] setIntegratedTerminalShell failed", error);
-      },
-    );
   };
 
   const handleSetBackgroundImage = (patch: Partial<BackgroundImageSettings>) => {
@@ -374,9 +385,7 @@ export function SecondarySurfaces({
     })()
       .catch((error: unknown) => {
         console.error("[renderer] background image compression failed", error);
-        setCompressionError(
-          backgroundImageErrorMessage(error) || t("appearance.compressFailed"),
-        );
+        setCompressionError(backgroundImageErrorMessage(error) || t("appearance.compressFailed"));
       })
       .finally(() => {
         setCompressingBackgroundImage(false);
@@ -388,6 +397,32 @@ export function SecondarySurfaces({
     void updateSnapshot(setSnapshot, () => api.clearBackgroundImageFile()).catch(
       (error: unknown) => {
         console.error("[renderer] clearBackgroundImageFile failed", error);
+      },
+    );
+  };
+
+  const handleSetThemePresetId = (presetId: DesktopAppState["themePresetId"]) => {
+    void updateSnapshot(setSnapshot, () => api.setThemePresetId(presetId)).catch(
+      (error: unknown) => {
+        console.error("[renderer] setThemePresetId failed", error);
+      },
+    );
+  };
+
+  const handleSetNotificationPreferences = (
+    preferences: Partial<DesktopAppState["notificationPreferences"]>,
+  ) => {
+    void updateSnapshot(setSnapshot, () => api.setNotificationPreferences(preferences)).catch(
+      (error: unknown) => {
+        console.error("[renderer] setNotificationPreferences failed", error);
+      },
+    );
+  };
+
+  const handleSetIntegratedTerminalShell = (shellPath: string) => {
+    void updateSnapshot(setSnapshot, () => api.setIntegratedTerminalShell(shellPath)).catch(
+      (error: unknown) => {
+        console.error("[renderer] setIntegratedTerminalShell failed", error);
       },
     );
   };
@@ -425,172 +460,130 @@ export function SecondarySurfaces({
       });
   };
 
-  if (activeView === "skills") {
-    return (
-      <SecondarySurface onBack={onBack} testId="skills-surface" title={t("surface.skills")}>
-        <div className="surface-toolbar">
-          <label className="surface-toolbar__field">
-            <span>{t("surface.workspace")}</span>
-            <select
-              value={skillsWorkspace?.id ?? ""}
-              onChange={(event) => onSelectSkillsWorkspace(event.target.value)}
-            >
-              {rootWorkspaceOptions.map((workspace) => (
-                <option key={workspace.id} value={workspace.id}>
-                  {workspace.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <SkillsView
-          workspace={skillsWorkspace}
-          runtime={skillsRuntime}
+  const customizeTab = activeView === "settings" ? undefined : activeView;
+  const customizeWorkspace = customizeTab === "extensions" ? extensionsWorkspace : skillsWorkspace;
+  const workspacePicker = (
+    value: WorkspaceRecord | undefined,
+    onChange: (workspaceId: string) => void,
+  ) =>
+    rootWorkspaceOptions.length > 0 ? (
+      <SettingsSelect
+        label={t("settings.workspace.label")}
+        options={rootWorkspaceOptions.map((workspace) => ({
+          value: workspace.id,
+          label: workspace.name,
+        }))}
+        value={value?.id}
+        onChange={onChange}
+      />
+    ) : null;
+
+  return (
+    <SecondarySurface
+      activeNavId={customizeTab ? CUSTOMIZE_SECTION_ID : settingsSection}
+      navItems={navItems}
+      onBack={onBack}
+      onSelectNav={(id) => {
+        if (id === CUSTOMIZE_SECTION_ID) {
+          if (!customizeTab) onSelectView("skills");
+          return;
+        }
+        const section = SETTINGS_SECTIONS.find((definition) => definition.id === id);
+        if (!section) return;
+        onSelectSettingsSection(section.id);
+        if (customizeTab) onSelectView("settings");
+      }}
+      testId={customizeTab ? `${customizeTab}-surface` : "settings-surface"}
+      title={t("settings.title")}
+    >
+      {customizeTab ? (
+        <CustomizePage
+          commandCompatibility={extensionsCommandCompatibility}
+          extensionsRuntime={extensionsRuntime}
+          skillsRuntime={skillsRuntime}
+          tab={customizeTab}
+          workspace={customizeWorkspace}
+          workspacePicker={
+            customizeTab === "extensions"
+              ? workspacePicker(extensionsWorkspace, onSelectExtensionsWorkspace)
+              : workspacePicker(skillsWorkspace, onSelectSkillsWorkspace)
+          }
+          onOpenExtensionFolder={handleOpenExtensionFolder}
           onOpenSkillFolder={handleOpenSkillFolder}
           onRefresh={() => {
-            if (!skillsWorkspace) {
-              return;
-            }
-            void updateSnapshot(setSnapshot, () => api.refreshRuntime(skillsWorkspace.id)).catch(
+            if (!customizeWorkspace) return;
+            void updateSnapshot(setSnapshot, () => api.refreshRuntime(customizeWorkspace.id)).catch(
               (error: unknown) => {
                 console.error("[renderer] refreshRuntime failed", error);
               },
             );
           }}
-          onToggleSkill={handleToggleSkill}
-          onTrySkill={(skill) =>
-            onTrySkill(
-              skill.filePath
-                ? `${skill.slashCommand} `
-                : t("surface.createSkillPrompt"),
-            )
-          }
-        />
-      </SecondarySurface>
-    );
-  }
-
-  if (activeView === "extensions") {
-    return (
-      <SecondarySurface
-        onBack={onBack}
-        testId="extensions-surface"
-        title={t("surface.extensions")}
-      >
-        <div className="surface-toolbar">
-          <label className="surface-toolbar__field">
-            <span>{t("surface.workspace")}</span>
-            <select
-              value={extensionsWorkspace?.id ?? ""}
-              onChange={(event) => onSelectExtensionsWorkspace(event.target.value)}
-            >
-              {rootWorkspaceOptions.map((workspace) => (
-                <option key={workspace.id} value={workspace.id}>
-                  {workspace.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <ExtensionsView
-          workspace={extensionsWorkspace}
-          runtime={extensionsRuntime}
-          commandCompatibility={extensionsCommandCompatibility}
-          onOpenExtensionFolder={handleOpenExtensionFolder}
-          onRefresh={() => {
-            if (!extensionsWorkspace) {
-              return;
-            }
-            void updateSnapshot(setSnapshot, () =>
-              api.refreshRuntime(extensionsWorkspace.id),
-            ).catch((error: unknown) => {
-              console.error("[renderer] refreshRuntime failed", error);
-            });
-          }}
+          onSelectTab={onSelectView}
           onToggleExtension={handleToggleExtension}
+          onToggleSkill={handleToggleSkill}
+          onTryCommand={onTrySkill}
         />
-      </SecondarySurface>
-    );
-  }
-
-  return (
-    <SecondarySurface
-      activeNavId={settingsSection}
-      navItems={settingsNav}
-      onBack={onBack}
-      onSelectNav={(section) => onSelectSettingsSection(section as SettingsSection)}
-      testId="settings-surface"
-      title={t("settings.surface.title")}
-    >
-      {settingsSection === "providers" ||
-      (settingsSection === "models" && snapshot.modelSettingsScopeMode === "per-repo") ? (
-        <div className="surface-toolbar">
-          <label className="surface-toolbar__field">
-            <span>{t("surface.workspace")}</span>
-            <select
-              value={settingsWorkspace?.id ?? ""}
-              onChange={(event) => onSelectSettingsWorkspace(event.target.value)}
-            >
-              {rootWorkspaceOptions.map((workspace) => (
-                <option key={workspace.id} value={workspace.id}>
-                  {workspace.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      ) : null}
-      <SettingsView
-        workspace={settingsWorkspace}
-        runtime={settingsSection === "models" ? settingsModelRuntime : settingsRuntime}
-        section={settingsSection}
-        notificationPreferences={snapshot.notificationPreferences}
-        notificationPermissionStatus={notificationPermissionStatus}
-        notificationPermissionPending={notificationPermissionPending}
-        modelSettingsScopeMode={snapshot.modelSettingsScopeMode}
-        integratedTerminalShell={snapshot.integratedTerminalShell}
-        themeMode={snapshot.themeMode}
-        themePresetId={snapshot.themePresetId}
-        localePreference={snapshot.localePreference}
-        enableTransparency={snapshot.enableTransparency}
-        backgroundImage={snapshot.backgroundImage}
-        backgroundImageSourceStatus={backgroundImageSourceStatus}
-        backgroundImageError={backgroundImageError}
-        onSetBackgroundImage={handleSetBackgroundImage}
-        onPickBackgroundImageFile={handlePickBackgroundImageFile}
-        onClearBackgroundImageFile={handleClearBackgroundImageFile}
-        onLoginProvider={handleLoginProvider}
-        onLogoutProvider={handleLogoutProvider}
-        onSetProviderApiKey={handleSetProviderApiKey}
-        onRemoveProviderApiKey={handleRemoveProviderApiKey}
-        onSaveCustomProvider={handleSaveCustomProvider}
-        onDeleteCustomProvider={handleDeleteCustomProvider}
-        onSetModelSettingsScopeMode={handleSetModelSettingsScopeMode}
-        onSetDefaultModel={handleSetDefaultModel}
-        onSetNotificationPreferences={handleSetNotificationPreferences}
-        onSetIntegratedTerminalShell={handleSetIntegratedTerminalShell}
-        onRequestNotificationPermission={handleRequestNotificationPermission}
-        onOpenSystemNotificationSettings={handleOpenSystemNotificationSettings}
-        onSetScopedModelPatterns={handleSetScopedModelPatterns}
-        onSetThemeMode={handleSetThemeMode}
-        onSetThemePresetId={handleSetThemePresetId}
-        onSetLocalePreference={(preference) => {
-          void updateSnapshot(setSnapshot, () => api.setLocalePreference(preference)).catch(
-            (error: unknown) => {
-              console.error("[renderer] setLocalePreference failed", error);
-            },
-          );
-        }}
-        onSetThinkingLevel={handleSetThinkingLevel}
-        onToggleSkillCommands={handleToggleSkillCommands}
-        onSetEnableTransparency={(enabled) => {
-          void updateSnapshot(setSnapshot, () => api.setEnableTransparency(enabled)).catch(
-            (error: unknown) => {
-              console.error("[renderer] setEnableTransparency failed", error);
-            },
-          );
-        }}
-      />
+      ) : (
+        <SettingsView
+          workspace={settingsWorkspace}
+          runtime={
+            // Providers reads the default model to flag its provider, so it needs the same
+            // effective model settings as the Models page.
+            settingsSection === "models" || settingsSection === "providers"
+              ? settingsModelRuntime
+              : settingsRuntime
+          }
+          platform={api.platform}
+          headerAccessory={
+            settingsSection === "providers" ||
+            settingsSection === "mcp" ||
+            (settingsSection === "models" && snapshot.modelSettingsScopeMode === "per-repo")
+              ? workspacePicker(settingsWorkspace, onSelectSettingsWorkspace)
+              : undefined
+          }
+          section={settingsSection}
+          notificationPreferences={snapshot.notificationPreferences}
+          notificationPermissionStatus={notificationPermissionStatus}
+          notificationPermissionPending={notificationPermissionPending}
+          modelSettingsScopeMode={snapshot.modelSettingsScopeMode}
+          integratedTerminalShell={snapshot.integratedTerminalShell}
+          themeMode={snapshot.themeMode}
+          themePresetId={snapshot.themePresetId}
+          enableTransparency={snapshot.enableTransparency}
+          backgroundImage={snapshot.backgroundImage}
+          backgroundImageSourceStatus={backgroundImageSourceStatus}
+          backgroundImageError={backgroundImageError}
+          onSetBackgroundImage={handleSetBackgroundImage}
+          onPickBackgroundImageFile={handlePickBackgroundImageFile}
+          onClearBackgroundImageFile={handleClearBackgroundImageFile}
+          onLoginProvider={handleLoginProvider}
+          onSelectSection={onSelectSettingsSection}
+          onLogoutProvider={handleLogoutProvider}
+          onSetProviderApiKey={handleSetProviderApiKey}
+          onRemoveProviderApiKey={handleRemoveProviderApiKey}
+          onSaveCustomProvider={handleSaveCustomProvider}
+          onDeleteCustomProvider={handleDeleteCustomProvider}
+          onSetModelSettingsScopeMode={handleSetModelSettingsScopeMode}
+          onSetDefaultModel={handleSetDefaultModel}
+          onSetNotificationPreferences={handleSetNotificationPreferences}
+          onSetIntegratedTerminalShell={handleSetIntegratedTerminalShell}
+          onRequestNotificationPermission={handleRequestNotificationPermission}
+          onOpenSystemNotificationSettings={handleOpenSystemNotificationSettings}
+          onSetScopedModelPatterns={handleSetScopedModelPatterns}
+          onSetThemeMode={handleSetThemeMode}
+          onSetThemePresetId={handleSetThemePresetId}
+          onSetThinkingLevel={handleSetThinkingLevel}
+          onToggleSkillCommands={handleToggleSkillCommands}
+          mcpActions={mcpActions}
+          onSetEnableTransparency={(enabled) => {
+            void updateSnapshot(setSnapshot, () => api.setEnableTransparency(enabled)).catch(
+              (error: unknown) => {
+                console.error("[renderer] setEnableTransparency failed", error);
+              },
+            );
+          }}
+        />
+      )}
       {oversizedBackgroundImage ? (
         <BackgroundImageCompressionDialog
           busy={compressingBackgroundImage}
@@ -610,7 +603,6 @@ export function SecondarySurfaces({
  * is useful next to the picker button.
  */
 function backgroundImageErrorMessage(error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error);
-  const marker = raw.lastIndexOf("Error: ");
-  return marker >= 0 ? raw.slice(marker + "Error: ".length) : raw;
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/, "").trim();
 }

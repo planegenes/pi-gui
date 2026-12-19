@@ -14,7 +14,7 @@ import {
   resolveBackgroundImageSourceState,
   withoutBackgroundImageFile,
   type BackgroundImageSettings,
-} from "../../src/background-image";
+} from "../../contracts/background-image";
 
 const FILE_REF = {
   name: "wallpaper.png",

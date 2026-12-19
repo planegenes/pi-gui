@@ -1,114 +1,16 @@
 :root {
-  color-scheme: light;
-  --window: #eceef3;
-  --window-glass: rgba(236, 238, 243, 0.6);
-  --sidebar: #f4f5f8;
-  --sidebar-glass: rgba(244, 245, 248, 0.7);
-  --main: #f8f8fb;
-  --main-glass: rgba(248, 248, 251, 0.6);
-  --surface-solid: #ffffff;
-  /* `--surface` is the effective panel fill: presets set `--surface-solid` and
-     `.enable-transparency` / `.has-background-image` may swap this to a
-     translucent glass variant. Popups (context menus) use `--surface-solid`
-     directly so the app never shows through them. */
-  --surface: var(--surface-solid);
-  --surface-glass: rgba(255, 255, 255, 0.8);
-  --surface-muted: #f1f3f7;
-  --surface-muted-glass: rgba(241, 243, 247, 0.7);
-  --line: #dde1ea;
-  --line-glass: rgba(221, 225, 234, 0.4);
-  --line-strong: #d2d7e2;
-  --line-strong-glass: rgba(210, 215, 234, 0.6);
-  --text: #39435b;
-  --text-strong: #1f2638;
-  --muted: #747d93;
-  --muted-strong: #556077;
-  --muted-soft: #8f97aa;
-  --muted-subtle: #a3a9b8;
-  --muted-icon: #8a92a8;
-  --muted-path: #a0a7b8;
-  --muted-settings: #8b92a4;
-  --accent: #6a55f2;
-  --error: #c45666;
-  --error-ink: #8f3040;
-  --surface-overlay: rgba(255, 255, 255, 0.55);
-  --surface-overlay-hover: rgba(255, 255, 255, 0.62);
-  --surface-overlay-border: rgba(210, 215, 226, 0.85);
-  --surface-overlay-muted: rgba(255, 255, 255, 0.45);
+  /* Colours are derived from the active theme's seed (contracts/theme.ts) and
+     written by features/theme/active-theme.ts. Only non-colour tokens live here. */
   --font-ui:
     ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
   --font-mono: ui-monospace, "SF Mono", "Cascadia Code", "Consolas", monospace;
   --border: var(--line);
   --ink: var(--text);
   --ink-strong: var(--text-strong);
-  --button-primary-bg: var(--text-strong);
-  --button-primary-border: var(--text-strong);
-  --button-primary-ink: #ffffff;
-  --button-primary-hover-bg: #31384d;
-  --button-primary-hover-border: #31384d;
-  --button-primary-disabled-bg: #b7becc;
-  --button-primary-disabled-border: #b7becc;
-  --button-primary-disabled-ink: #ffffff;
 
   /* Glass Primitives */
   --glass-blur: blur(12px);
   --glass-saturation: saturate(180%);
-  --glass-border: rgba(255, 255, 255, 0.2);
-  --shadow-sm: 0 2px 8px rgba(20, 27, 45, 0.06);
-  --shadow-md: 0 8px 24px rgba(20, 27, 45, 0.1);
-  --shadow-lg: 0 16px 48px rgba(20, 27, 45, 0.14);
-  --shadow-xl: 0 32px 80px rgba(20, 27, 45, 0.2);
-}
-
-:root.dark {
-  color-scheme: dark;
-  --window: #1a1b1e;
-  --window-glass: rgba(26, 27, 30, 0.6);
-  --sidebar: #202124;
-  --sidebar-glass: rgba(32, 33, 36, 0.7);
-  --main: #1e1f22;
-  --main-glass: rgba(30, 31, 34, 0.6);
-  --surface-solid: #2b2d31;
-  --surface-glass: rgba(43, 45, 49, 0.8);
-  --surface-muted: #232428;
-  --surface-muted-glass: rgba(35, 36, 40, 0.7);
-  --line: #3a3c42;
-  --line-glass: rgba(58, 60, 66, 0.4);
-  --line-strong: #4a4d55;
-  --line-strong-glass: rgba(74, 77, 85, 0.6);
-  --text: #d4d4d8;
-  --text-strong: #f4f4f5;
-  --muted: #8b8d94;
-  --muted-strong: #9ea0a8;
-  --muted-soft: #6b6e76;
-  --muted-subtle: #5a5d65;
-  --muted-icon: #7a7d85;
-  --muted-path: #6e727a;
-  --muted-settings: #7b7e86;
-  --accent: #7c6bf5;
-  --error: #e05467;
-  --error-ink: #f87171;
-  --surface-overlay: rgba(255, 255, 255, 0.06);
-  --surface-overlay-hover: rgba(255, 255, 255, 0.1);
-  --surface-overlay-border: rgba(255, 255, 255, 0.12);
-  --surface-overlay-muted: rgba(255, 255, 255, 0.04);
-  --border: var(--line);
-  --ink: var(--text);
-  --ink-strong: var(--text-strong);
-  --button-primary-bg: #f4f4f5;
-  --button-primary-border: #f4f4f5;
-  --button-primary-ink: #1f2638;
-  --button-primary-hover-bg: #d4d4d8;
-  --button-primary-hover-border: #d4d4d8;
-  --button-primary-disabled-bg: #5f636b;
-  --button-primary-disabled-border: #5f636b;
-  --button-primary-disabled-ink: #f4f4f5;
-
-  --glass-border: rgba(0, 0, 0, 0.2);
-  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.3);
-  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.4);
-  --shadow-lg: 0 16px 48px rgba(0, 0, 0, 0.5);
-  --shadow-xl: 0 32px 80px rgba(0, 0, 0, 0.6);
 }
 
 .enable-transparency {
@@ -125,54 +27,6 @@
   backdrop-filter: var(--glass-blur) var(--glass-saturation);
 }
 
-/*
- * Background image, behind-the-shell mode (the default): the shell paints a
- * fixed layer under every surface, window fills are dropped, and panels move to
- * their translucent glass variants, so the image reads through the app while
- * text keeps its contrast. Only the user's own opacity setting dims it further.
- * Front-layer mode leaves this class off on purpose (see below).
- */
-.has-background-image {
-  --main: color-mix(in srgb, var(--main-glass) 60%, transparent) !important;
-  --sidebar: color-mix(in srgb, var(--sidebar-glass) 72%, transparent) !important;
-  --surface: color-mix(in srgb, var(--surface-glass) 88%, transparent) !important;
-  --surface-muted: color-mix(in srgb, var(--surface-muted-glass) 85%, transparent) !important;
-}
-
-.has-background-image .shell {
-  background: transparent;
-}
-
-/* The secondary surfaces (settings, skills, extensions) own their own fill and
- * would otherwise sit directly on the image, so they take the main fill too. */
-.has-background-image .secondary-surface {
-  background: color-mix(in srgb, var(--main-glass) 60%, transparent);
-}
-
-/*
- * The layer carries the themed window color, so the image composites over the
- * active theme instead of the window's flat OS background.
- */
-.background-image-layer {
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background-color: var(--window);
-}
-
-/*
- * Front-layer mode: the image is painted over every other surface, including
- * the menus (50) and tooltips (60) that portal out of `#root` into `body`, so
- * the z-index has to clear the whole scale. `pointer-events: none` keeps the UI
- * underneath fully clickable, and the theme fill is dropped so the image alone
- * veils it at the chosen opacity.
- */
-.background-image-layer.background-image-layer--front {
-  z-index: 900;
-  background-color: transparent;
-}
-
 * {
   box-sizing: border-box;
 }
@@ -186,42 +40,10 @@ body,
   background: transparent;
 }
 
-/*
- * One scrollbar treatment for the whole app: a slim, rounded, theme-aware thumb on
- * a transparent track. Without it every scroll container (transcript pane,
- * sidebar, prompts rail, panels, code blocks) falls back to the platform
- * scrollbar, which reads as unstyled next to the hairline/border language used
- * everywhere else. The buttons are hidden because Windows draws platform arrows.
- */
-*::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
-
-*::-webkit-scrollbar-button {
-  display: none;
-}
-
-*::-webkit-scrollbar-track,
-*::-webkit-scrollbar-corner {
-  background: transparent;
-}
-
-*::-webkit-scrollbar-thumb {
-  border: 2px solid transparent;
-  border-radius: 999px;
-  background-color: var(--border-heavy);
-  background-clip: content-box;
-}
-
-*::-webkit-scrollbar-thumb:hover {
-  background-color: var(--muted);
-}
-
 body {
   font-family: var(--font-ui);
   color: var(--text-strong);
-  font-size: 15px;
+  font-size: var(--text-base);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -286,6 +108,13 @@ svg {
 
 .loading-card p {
   margin-top: 12px;
+}
+
+.loading-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: 18px;
 }
 
 .empty-state {
@@ -391,6 +220,42 @@ svg {
   white-space: nowrap;
 }
 
+/* One scrollbar style app-wide (Codex-style): a thin rounded thumb on a
+ * transparent track that only shows while the pointer is over its scroller,
+ * so idle panes never carry a grey bar. The transparent border insets the
+ * thumb from the scroller edge. */
+::-webkit-scrollbar {
+  width: var(--scrollbar-size);
+  height: var(--scrollbar-size);
+  background: transparent;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+}
+
+::-webkit-scrollbar-thumb {
+  min-height: 32px;
+  min-width: 32px;
+  border: 2px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent padding-box;
+}
+
+:hover::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+}
+
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
 /* Tokenized focus ring for interactive elements. */
 button:focus-visible,
 a:focus-visible,
@@ -413,4 +278,38 @@ select:focus-visible {
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/*
+ * The background image layer carries one fixed surface for the whole window.
+ * It sits behind every shell surface (negative z-index inside `#root`), so the
+ * sidebar and the main column stay on top and their translucent fills let the
+ * image through. Front-layer mode flips it above every surface instead —
+ * including the menus that portal out of `#root` — which is why the z-index has
+ * to clear that whole scale. `pointer-events: none` keeps the UI usable.
+ */
+.background-image-layer {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.background-image-layer--front {
+  z-index: 900;
+}
+
+/* Front-layer mode leaves this class off on purpose: the image is already above
+ * the panels, so making them translucent would only wash them toward the raw
+ * window colour. */
+.has-background-image .sidebar {
+  background: color-mix(in srgb, var(--sidebar) 72%, transparent);
+}
+
+.has-background-image .main {
+  background: color-mix(in srgb, var(--main) 60%, transparent);
+}
+
+.has-background-image .secondary-surface {
+  background: color-mix(in srgb, var(--main) 60%, transparent);
 }

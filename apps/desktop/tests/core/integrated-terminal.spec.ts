@@ -1,4 +1,5 @@
-import { basename } from "node:path";
+import { readFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
   createNamedThread,
@@ -8,11 +9,16 @@ import {
   makeUserDataDir,
   makeWorkspace,
   selectSession,
+  selectSidePanel,
   TINY_PNG_BASE64,
   waitForWorkspaceByPath,
 } from "../helpers/electron-app";
 
-test("opens a workspace terminal with persistent output, tabs, and takeover controls", async () => {
+// Linux terminals keep Ctrl+V for the shell and paste with Ctrl+Shift+V.
+const TERMINAL_PASTE_SHORTCUT =
+  process.platform === "linux" ? "Control+Shift+V" : desktopShortcut("V");
+
+test("opens task terminals with persistent output and independent shell tabs", async () => {
   test.setTimeout(90_000);
 
   const userDataDir = await makeUserDataDir();
@@ -27,12 +33,7 @@ test("opens a workspace terminal with persistent output, tabs, and takeover cont
     await waitForWorkspaceByPath(window, workspacePath);
     await createNamedThread(window, "Terminal host thread");
 
-    await window.getByLabel("Toggle terminal").hover();
-    const terminalTooltip = window.locator(".topbar__tooltip", { hasText: "Toggle terminal" });
-    await expect(terminalTooltip).toContainText("Toggle terminal");
-    await expect(terminalTooltip.locator("kbd")).toHaveText(/⌘J|Ctrl\+J/);
-
-    await window.getByLabel("Toggle terminal").click();
+    await selectSidePanel(window, "Terminal");
     const terminal = window.getByTestId("integrated-terminal");
     await expect(terminal).toBeVisible();
     await expect(window.getByTestId("terminal-tab")).toHaveCount(1);
@@ -65,8 +66,6 @@ test("opens a workspace terminal with persistent output, tabs, and takeover cont
       window.getByTestId("integrated-terminal").locator(".xterm-rows"),
     ).not.toContainText("PI_TERMINAL_OK");
     await selectSession(window, "Terminal host thread");
-    await expect(window.getByTestId("integrated-terminal")).toHaveCount(0);
-    await window.keyboard.press(desktopShortcut("J"));
     await expect(window.getByTestId("integrated-terminal")).toBeVisible();
     await expect(window.getByTestId("integrated-terminal").locator(".xterm-rows")).toContainText(
       "PI_TERMINAL_OK",
@@ -83,7 +82,7 @@ test("opens a workspace terminal with persistent output, tabs, and takeover cont
     await harness.electronApp.evaluate(({ clipboard, nativeImage }, pngBase64) => {
       clipboard.writeImage(nativeImage.createFromDataURL(`data:image/png;base64,${pngBase64}`));
     }, TINY_PNG_BASE64);
-    await window.keyboard.press(desktopShortcut("V"));
+    await window.keyboard.press(TERMINAL_PASTE_SHORTCUT);
     await expect
       .poll(async () => (await getDesktopState(window)).composerAttachments.length)
       .toBe(0);
@@ -94,21 +93,13 @@ test("opens a workspace terminal with persistent output, tabs, and takeover cont
     await window.keyboard.press(desktopShortcut("T"));
     await expect(window.getByTestId("terminal-tab")).toHaveCount(3);
 
-    const beforeTakeover = await window.getByTestId("integrated-terminal").boundingBox();
-    await window.getByLabel("Maximize terminal").click();
-    await expect(window.getByTestId("integrated-terminal")).toHaveClass(/terminal-panel--takeover/);
-    await expect(window.getByTestId("composer")).toHaveCount(0);
-    const takeover = await window.getByTestId("integrated-terminal").boundingBox();
-    expect(takeover?.height ?? 0).toBeGreaterThan(beforeTakeover?.height ?? 0);
-
-    await window.getByLabel("Restore terminal").click();
-    await expect(window.getByTestId("integrated-terminal")).not.toHaveClass(
-      /terminal-panel--takeover/,
-    );
     await expect(window.getByTestId("composer")).toBeVisible();
 
+    // Shells rename tabs through OSC titles (Ubuntu's bashrc sets user@host: dir), so
+    // target the panel's own close buttons rather than the "Terminal N" label.
     await window
-      .getByLabel(/Close Terminal/)
+      .getByRole("tablist", { name: "Terminal sessions" })
+      .locator(".terminal-panel__tab-close")
       .last()
       .click();
     await expect(window.getByTestId("terminal-tab")).toHaveCount(2);
@@ -156,7 +147,7 @@ test("pastes clipboard text into the integrated terminal once", async () => {
     await waitForWorkspaceByPath(window, workspacePath);
     await createNamedThread(window, "Terminal paste thread");
 
-    await window.getByLabel("Toggle terminal").click();
+    await selectSidePanel(window, "Terminal");
     const terminal = window.getByTestId("integrated-terminal");
     await expect(terminal).toBeVisible();
     await terminal.locator(".xterm").click();
@@ -168,12 +159,13 @@ test("pastes clipboard text into the integrated terminal once", async () => {
     await harness.electronApp.evaluate(({ clipboard }) => {
       clipboard.writeText("PI_TERMINAL_PASTE_ONCE");
     });
-    await window.keyboard.press(desktopShortcut("V"));
+    await window.keyboard.press(TERMINAL_PASTE_SHORTCUT);
 
+    // Join rows so a paste that soft-wraps after a long prompt still counts once.
     await expect
       .poll(async () =>
         countOccurrences(
-          (await terminal.locator(".xterm-rows").innerText()) ?? "",
+          ((await terminal.locator(".xterm-rows").innerText()) ?? "").replace(/\n/g, ""),
           "PI_TERMINAL_PASTE_ONCE",
         ),
       )
@@ -184,7 +176,7 @@ test("pastes clipboard text into the integrated terminal once", async () => {
 });
 
 test("writes an oversized terminal paste in chunks instead of dropping it", async () => {
-  test.setTimeout(90_000);
+  test.setTimeout(180_000);
   const userDataDir = await makeUserDataDir();
   const workspacePath = await makeWorkspace("terminal-paste-large");
   const harness = await launchDesktop(userDataDir, {
@@ -197,7 +189,7 @@ test("writes an oversized terminal paste in chunks instead of dropping it", asyn
     await waitForWorkspaceByPath(window, workspacePath);
     await createNamedThread(window, "Terminal large paste thread");
 
-    await window.getByLabel("Toggle terminal").click();
+    await selectSidePanel(window, "Terminal");
     const terminal = window.getByTestId("integrated-terminal");
     await expect(terminal).toBeVisible();
     await terminal.locator(".xterm").click();
@@ -231,19 +223,18 @@ test("writes an oversized terminal paste in chunks instead of dropping it", asyn
     await harness.electronApp.evaluate(({ clipboard }, text) => {
       clipboard.writeText(text);
     }, payload);
-    await window.keyboard.press(desktopShortcut("V"));
-    await expect(terminal.locator(".xterm-rows")).toContainText("ENDMARKER", { timeout: 30_000 });
+    await window.keyboard.press(TERMINAL_PASTE_SHORTCUT);
+    // Check the receiver's file, not the terminal: drawing 192 KB of echo lags far behind
+    // the PTY when several test apps share the machine.
+    const payloadPath = join(workspacePath, "payload.txt");
+    await expect
+      .poll(() => readFile(payloadPath, "utf8").catch(() => ""), { timeout: 60_000 })
+      .toContain("ENDMARKER");
 
     await window.keyboard.press("Control+D");
-    await expect(terminal.locator(".xterm-rows")).toContainText(receiverDone, { timeout: 15_000 });
-    await window.keyboard.type("wc -l payload.txt");
-    await window.keyboard.press("Enter");
-    await expect(terminal.locator(".xterm-rows")).toContainText(`${lineCount + 1} payload.txt`, {
-      timeout: 15_000,
-    });
-    await window.keyboard.type("tail -n 1 payload.txt");
-    await window.keyboard.press("Enter");
-    await expect(terminal.locator(".xterm-rows")).toContainText("ENDMARKER", { timeout: 15_000 });
+    // The done line prints only after xterm has drawn the echo ahead of it.
+    await expect(terminal.locator(".xterm-rows")).toContainText(receiverDone, { timeout: 60_000 });
+    expect(await readFile(payloadPath, "utf8")).toBe(payload);
   } finally {
     await harness.close();
   }

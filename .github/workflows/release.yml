@@ -4,6 +4,11 @@ on:
   push:
     tags:
       - "v[0-9]*"
+  # Manual re-run: pick this workflow, then choose the release TAG in the
+  # "Use workflow from" dropdown. Every job keys off github.ref_name (the tag)
+  # and github.sha (the tag's commit), so a manual run behaves exactly like the
+  # tag push. Running it from a branch fails safely in release-preflight.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,9 +22,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -31,11 +36,11 @@ jobs:
     runs-on: macos-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -125,7 +130,7 @@ jobs:
             --output apps/desktop/release-candidate
 
       - name: Upload immutable macOS candidate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-macos-${{ github.sha }}
           path: apps/desktop/release-candidate/
@@ -138,11 +143,11 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -157,7 +162,7 @@ jobs:
         run: |
           cd apps/desktop
           pnpm run build
-          pnpm exec electron-builder --linux \
+          node scripts/run-electron-builder.mjs --linux \
             --publish never \
             "-c.extraMetadata.version=${GITHUB_REF_NAME#v}"
 
@@ -182,7 +187,7 @@ jobs:
             --output apps/desktop/release-candidate
 
       - name: Upload immutable Linux candidate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-linux-${{ github.sha }}
           path: apps/desktop/release-candidate/
@@ -192,7 +197,7 @@ jobs:
 
       - name: Upload Linux package proof
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: linux-package-proof-${{ github.sha }}
           path: apps/desktop/release-proof/linux-build/
@@ -204,11 +209,11 @@ jobs:
     runs-on: windows-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -216,26 +221,11 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      - name: Validate Windows signing credentials
-        shell: pwsh
-        env:
-          WINDOWS_CSC_LINK: ${{ secrets.WINDOWS_CSC_LINK }}
-          WINDOWS_CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CSC_KEY_PASSWORD }}
-        run: |
-          foreach ($variable in "WINDOWS_CSC_LINK", "WINDOWS_CSC_KEY_PASSWORD") {
-            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($variable))) {
-              throw "Missing required Windows release secret: $variable"
-            }
-          }
-
       - name: Typecheck
         run: pnpm typecheck
 
       - name: Package Windows
         shell: bash
-        env:
-          CSC_LINK: ${{ secrets.WINDOWS_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CSC_KEY_PASSWORD }}
         run: |
           cd apps/desktop
           pnpm run build
@@ -248,7 +238,7 @@ jobs:
       - name: Verify packaged runtime dependencies
         run: pnpm --dir apps/desktop run verify:packaged-runtime-deps:windows
 
-      - name: Verify Windows signatures and architecture
+      - name: Verify Windows packages and architecture
         shell: pwsh
         run: |
           ./apps/desktop/scripts/verify-windows-release.ps1 `
@@ -268,7 +258,7 @@ jobs:
             --output apps/desktop/release-candidate
 
       - name: Upload immutable Windows candidate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-windows-${{ github.sha }}
           path: apps/desktop/release-candidate/
@@ -286,11 +276,11 @@ jobs:
       contents: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -299,7 +289,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Download immutable platform candidates
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: release-*-${{ github.sha }}
           path: release-candidate
@@ -319,7 +309,7 @@ jobs:
         run: node apps/desktop/scripts/github-release-state.mjs
 
       - name: Upload validated draft
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: release-candidate/*
           draft: true
@@ -330,13 +320,16 @@ jobs:
   verify-draft-macos:
     needs: stage-draft
     runs-on: macos-latest
+    # GitHub requires push access even to read unpublished draft assets.
+    permissions:
+      contents: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -367,13 +360,16 @@ jobs:
   verify-draft-linux:
     needs: stage-draft
     runs-on: ubuntu-latest
+    # GitHub requires push access even to read unpublished draft assets.
+    permissions:
+      contents: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -405,13 +401,16 @@ jobs:
   verify-draft-windows:
     needs: stage-draft
     runs-on: windows-latest
+    # GitHub requires push access even to read unpublished draft assets.
+    permissions:
+      contents: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -434,7 +433,7 @@ jobs:
             --commit "$GITHUB_SHA" \
             --input draft-release
 
-      - name: Verify draft Windows signatures
+      - name: Verify draft Windows packages
         shell: pwsh
         run: |
           ./apps/desktop/scripts/verify-windows-release.ps1 `
@@ -453,11 +452,11 @@ jobs:
       contents: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -504,11 +503,11 @@ jobs:
     runs-on: macos-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -541,11 +540,11 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -579,11 +578,11 @@ jobs:
     runs-on: windows-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -606,7 +605,7 @@ jobs:
             --commit "$GITHUB_SHA" \
             --input published-release
 
-      - name: Verify published Windows signatures
+      - name: Verify published Windows packages
         shell: pwsh
         run: |
           ./apps/desktop/scripts/verify-windows-release.ps1 `
@@ -622,11 +621,11 @@ jobs:
     runs-on: macos-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -653,7 +652,7 @@ jobs:
             --dir release-download
 
       - name: Checkout Homebrew tap
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: minghinmatthewlam/homebrew-tap
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}

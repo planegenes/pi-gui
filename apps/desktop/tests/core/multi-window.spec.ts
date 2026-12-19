@@ -9,8 +9,8 @@ import {
   makeUserDataDir,
   makeWorkspace,
   selectSession,
+  selectSidePanel,
   streamAssistantDeltas,
-  stubNextOpenDialog,
   waitForWorkspaceByPath,
   type DesktopHarness,
 } from "../helpers/electron-app";
@@ -80,7 +80,7 @@ async function openWindowViaShortcut(harness: DesktopHarness, source: Page): Pro
       BrowserWindow.getAllWindows()[payload.sourceIndex]?.webContents.sendInputEvent({
         type: "keyDown",
         keyCode: "n",
-        modifiers: [payload.modifier],
+        modifiers: [payload.modifier, "shift"],
       });
     },
     { sourceIndex, modifier: platformModifier },
@@ -88,7 +88,7 @@ async function openWindowViaShortcut(harness: DesktopHarness, source: Page): Pro
   await waitForWindowCount(harness, existing.size + 1);
   const opened = harness.electronApp.windows().find((candidate) => !existing.has(candidate));
   if (!opened) {
-    throw new Error("Expected Cmd+N to create another Electron window.");
+    throw new Error("Expected Shift+Cmd+N to create another Electron window.");
   }
   await waitForPiApp(opened);
   return opened;
@@ -148,7 +148,7 @@ async function expectSelected(
       workspacePath,
       sessionTitle,
     });
-  await expect(window.locator(".topbar__session")).toHaveText(sessionTitle);
+  await expect(window.locator(".chat-header__title")).toHaveText(sessionTitle);
 }
 
 async function pendingDialogCount(
@@ -262,7 +262,7 @@ async function resolveDelayedOpenDialog(harness: DesktopHarness): Promise<void> 
   });
 }
 
-test("selects an already-open empty workspace from the folder picker", async () => {
+test("selects an empty workspace from the sidebar row", async () => {
   const userDataDir = await makeUserDataDir();
   const alphaPath = await makeWorkspace("empty-workspace-alpha");
   const betaPath = await makeWorkspace("empty-workspace-beta");
@@ -276,10 +276,7 @@ test("selects an already-open empty workspace from the folder picker", async () 
     await waitForWorkspaceByPath(window, alphaPath);
     await waitForWorkspaceByPath(window, betaPath);
 
-    // Sidebar group rows only fold their threads now, so an empty workspace is
-    // entered by opening its folder again.
-    await stubNextOpenDialog(harness, [betaPath]);
-    await window.getByRole("button", { name: "Open folder" }).click();
+    await window.locator(".workspace-row__select", { hasText: basename(betaPath) }).click();
     await expect
       .poll(() => selectedSummary(window), { timeout: 15_000 })
       .toEqual({
@@ -352,6 +349,53 @@ test("opens multiple app windows with independent workspace and thread selection
     await expectSecondInstanceRestoresExistingWindow(harness, firstWindow);
     await expectSelected(firstWindow, alphaPath, "Alpha thread");
     await waitForWindowCount(harness, 2);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("keeps each window selection when a background window changes transparency", async () => {
+  test.setTimeout(120_000);
+
+  const userDataDir = await makeUserDataDir();
+  const workspacePath = await makeWorkspace("multi-window-transparency");
+  const harness = await launchDesktop(userDataDir, {
+    initialWorkspaces: [workspacePath],
+    testMode: "background",
+  });
+
+  try {
+    const workspaceName = basename(workspacePath);
+    const firstWindow = await harness.firstWindow();
+    await waitForWorkspaceByPath(firstWindow, workspacePath);
+    await createNamedThread(firstWindow, "Transparency first", { workspaceName });
+    await createNamedThread(firstWindow, "Transparency second", { workspaceName });
+    await selectSession(firstWindow, "Transparency first");
+
+    const secondWindow = await openWindowViaShortcut(harness, firstWindow);
+    await selectSession(secondWindow, "Transparency second");
+    await expectSelected(firstWindow, workspacePath, "Transparency first");
+    await expectSelected(secondWindow, workspacePath, "Transparency second");
+
+    const returnedSelection = await secondWindow.evaluate(async () => {
+      const app = globalThis.window.piApp;
+      if (!app) {
+        throw new Error("piApp IPC bridge is unavailable");
+      }
+      const state = await app.setEnableTransparency(true);
+      const workspace = state.workspaces.find((entry) => entry.id === state.selectedWorkspaceId);
+      return workspace?.sessions.find((entry) => entry.id === state.selectedSessionId)?.title ?? "";
+    });
+
+    expect(returnedSelection).toBe("Transparency second");
+    await expectSelected(firstWindow, workspacePath, "Transparency first");
+    await expectSelected(secondWindow, workspacePath, "Transparency second");
+    await expect
+      .poll(async () => [
+        (await getDesktopState(firstWindow)).enableTransparency,
+        (await getDesktopState(secondWindow)).enableTransparency,
+      ])
+      .toEqual([true, true]);
   } finally {
     await harness.close();
   }
@@ -446,7 +490,15 @@ test("keeps sender dialog actions scoped without blocking another window", async
       await settlePick().catch(() => undefined);
       throw error;
     }
+    // The sender can also navigate while its picker is pending (for example
+    // via IPC or another navigation source). Selection at completion is not
+    // the attachment's destination.
+    await selectSessionViaIpc(firstWindow, "Attachment focused thread");
     await settlePick();
+    await expect
+      .poll(async () => (await getDesktopState(firstWindow)).composerAttachments.length)
+      .toBe(0);
+    await selectSession(firstWindow, "Attachment sender thread");
 
     await expect
       .poll(async () =>
@@ -519,7 +571,7 @@ test("opens independent terminals for the same thread in separate windows", asyn
     const secondWindow = await openWindowViaShortcut(harness, firstWindow);
     await expectSelected(secondWindow, workspacePath, "Shared terminal thread");
 
-    await firstWindow.getByLabel("Toggle terminal").click();
+    await selectSidePanel(firstWindow, "Terminal");
     const firstTerminal = firstWindow.getByTestId("integrated-terminal");
     await expect(firstTerminal).toBeVisible();
     await firstTerminal.locator(".xterm").click();
@@ -529,7 +581,7 @@ test("opens independent terminals for the same thread in separate windows", asyn
       timeout: 15_000,
     });
 
-    await secondWindow.getByLabel("Toggle terminal").click();
+    await selectSidePanel(secondWindow, "Terminal");
     const secondTerminal = secondWindow.getByTestId("integrated-terminal");
     await expect(secondTerminal).toBeVisible();
     await secondTerminal.locator(".xterm").click();

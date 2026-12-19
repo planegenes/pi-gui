@@ -4,10 +4,11 @@ import { fileURLToPath } from "node:url";
 import { validateConfiguration } from "app-builder-lib/out/util/config/config.js";
 import { DebugLogger } from "builder-util";
 import { parseDocument } from "yaml";
+import { assertWorkflowActionPolicy, isAction } from "../../../scripts/workflow-action-policy.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoDir = path.resolve(scriptDir, "..", "..", "..");
-const linuxPackageCommand = "electron-builder --linux --publish never";
+const linuxPackageCommand = "node scripts/run-electron-builder.mjs --linux --publish never";
 const linuxDependencies = [
   "libgtk-3-0 | libgtk-3-0t64",
   "libnotify4",
@@ -82,8 +83,8 @@ function validateCiWorkflow(workflow) {
 
   const candidateUpload = stepNamed(linuxJob, "Upload immutable Linux CI candidate");
   assert(
-    candidateUpload.uses === "actions/upload-artifact@v4",
-    "Linux CI candidate must use upload-artifact v4",
+    isAction(candidateUpload.uses, "actions/upload-artifact"),
+    "Linux CI candidate must use upload-artifact",
   );
   assert(
     candidateUpload.with?.path === "apps/desktop/release-candidate/",
@@ -94,9 +95,16 @@ function validateCiWorkflow(workflow) {
     "Linux CI candidate upload must fail if staging produced no files",
   );
 
+  const windowsJob = workflow.jobs?.["desktop-package-windows"];
+  assert(windowsJob?.["runs-on"] === "windows-latest", "Windows package CI must run on Windows");
+  assert(
+    runText(stepNamed(windowsJob, "Package Windows directory")).includes("run package:win:dir"),
+    "Windows package CI must use the retrying Windows packager",
+  );
+
   const proofUpload = stepNamed(linuxJob, "Upload Linux package proof");
   assert(
-    proofUpload.uses === "actions/upload-artifact@v4" &&
+    isAction(proofUpload.uses, "actions/upload-artifact") &&
       proofUpload.with?.path === "apps/desktop/release-proof/linux/",
     "Linux CI must retain native package proof logs separately",
   );
@@ -115,8 +123,12 @@ function validateCiWorkflow(workflow) {
 function validateBuilderConfig(config, desktopPackage, afterRemoveSource) {
   assert(config.mac?.notarize === true, "electron-builder must notarize the macOS app");
   assert(
+    config.dmg?.sign === true,
+    "DMG must be signed for Gatekeeper primary-signature verification",
+  );
+  assert(
     config.win?.signAndEditExecutable === true,
-    "electron-builder must sign and edit the packaged Windows executable",
+    "Windows packaging must preserve executable icon and version metadata",
   );
 
   const targets = new Set((config.win?.target ?? []).map(({ target }) => target));
@@ -142,6 +154,17 @@ function validateBuilderConfig(config, desktopPackage, afterRemoveSource) {
   assert(
     desktopPackage.scripts?.["package:linux"]?.includes(linuxPackageCommand),
     "pnpm Linux packaging must build AppImage and deb for x64",
+  );
+  assert(
+    desktopPackage.scripts?.["package:linux:dir"]?.includes(
+      "node scripts/run-electron-builder.mjs --linux --dir --publish never",
+    ),
+    "pnpm Linux directory packaging must retry GitHub binary downloads",
+  );
+  assert(
+    desktopPackage.scripts?.["package:win"]?.includes("package-windows.mjs") &&
+      desktopPackage.scripts?.["package:win:dir"]?.includes("package-windows.mjs"),
+    "pnpm Windows packaging must keep the canonical Windows packager",
   );
 
   assert(config.linux?.executableName === "pi-gui", "Linux executable name must remain pi-gui");
@@ -188,9 +211,28 @@ function validateBuilderConfig(config, desktopPackage, afterRemoveSource) {
   );
 }
 
+function validateGithubDownloadRetry(retrySource, packageWindowsSource, runElectronBuilderSource) {
+  assert(
+    retrySource.includes("cannot resolve https:") &&
+      retrySource.includes("github") &&
+      retrySource.includes("50[234]"),
+    "GitHub download retry must match electron-builder 502/503/504 errors",
+  );
+  assert(
+    runElectronBuilderSource.includes("withGithubDownloadRetry") &&
+      runElectronBuilderSource.includes("ELECTRON_BUILDER_CACHE"),
+    "electron-builder runner must retry GitHub downloads and keep a local binary cache",
+  );
+  assert(
+    packageWindowsSource.includes('from "./run-electron-builder.mjs"') &&
+      packageWindowsSource.includes("runElectronBuilder"),
+    "Windows packaging must use the retrying electron-builder runner",
+  );
+}
+
 function validateBuildJob(job, platform) {
   const upload = stepNamed(job, `Upload immutable ${platform} candidate`);
-  assert(upload.uses === "actions/upload-artifact@v4", `${platform} must use upload-artifact v4`);
+  assert(isAction(upload.uses, "actions/upload-artifact"), `${platform} must use upload-artifact`);
   assert(
     upload.with?.["if-no-files-found"] === "error",
     `${platform} candidate upload must fail when files are missing`,
@@ -222,7 +264,7 @@ function validateWorkflow(workflow, finalizerSource, linuxVerifierSource, window
 
   const releaseSteps = Object.entries(jobs).flatMap(([jobName, job]) =>
     (job.steps ?? [])
-      .filter(({ uses }) => uses === "softprops/action-gh-release@v2")
+      .filter(({ uses }) => isAction(uses, "softprops/action-gh-release"))
       .map((step) => ({ jobName, step })),
   );
   assert(releaseSteps.length === 1, "Release workflow must have exactly one GitHub release action");
@@ -267,7 +309,8 @@ function validateWorkflow(workflow, finalizerSource, linuxVerifierSource, window
   const linuxJob = jobs["build-linux"];
   const linuxPackage = stepNamed(linuxJob, "Package Linux AppImage and deb");
   assert(
-    runText(linuxPackage).includes("electron-builder --linux") &&
+    runText(linuxPackage).includes("run-electron-builder.mjs") &&
+      runText(linuxPackage).includes("--linux") &&
       !runText(linuxPackage).includes("--linux AppImage") &&
       !runText(linuxPackage).includes("--x64"),
     "Linux release packaging must use the validated target and architecture configuration",
@@ -285,7 +328,7 @@ function validateWorkflow(workflow, finalizerSource, linuxVerifierSource, window
   );
   const linuxProofUpload = stepNamed(linuxJob, "Upload Linux package proof");
   assert(
-    linuxProofUpload.uses === "actions/upload-artifact@v4" &&
+    isAction(linuxProofUpload.uses, "actions/upload-artifact") &&
       linuxProofUpload.with?.path === "apps/desktop/release-proof/linux-build/" &&
       Number(linuxProofUpload.with?.["retention-days"]) >= 14,
     "Linux release build must retain native package proof for at least 14 days",
@@ -317,28 +360,26 @@ function validateWorkflow(workflow, finalizerSource, linuxVerifierSource, window
   }
 
   const windowsJob = jobs["build-windows"];
-  const signingCheck = stepNamed(windowsJob, "Validate Windows signing credentials");
   const packageStep = stepNamed(windowsJob, "Package Windows");
   assert(
-    JSON.stringify(signingCheck.env).includes("secrets.WINDOWS_CSC_LINK") &&
-      JSON.stringify(signingCheck.env).includes("secrets.WINDOWS_CSC_KEY_PASSWORD"),
-    "Windows build must require dedicated signing secrets",
+    !JSON.stringify(windowsJob).includes("WINDOWS_CSC_"),
+    "Unsigned Windows releases must not depend on signing secrets",
   );
   assert(
-    JSON.stringify(packageStep.env).includes("secrets.WINDOWS_CSC_LINK") &&
-      JSON.stringify(packageStep.env).includes("secrets.WINDOWS_CSC_KEY_PASSWORD"),
-    "Windows signing secrets must map to electron-builder CSC variables",
+    runText(packageStep).includes("package-windows.mjs"),
+    "Windows release must use the canonical packaging command",
   );
   const windowsBuildVerification = stepNamed(
     windowsJob,
-    "Verify Windows signatures and architecture",
+    "Verify Windows packages and architecture",
   );
   assert(
     runText(windowsBuildVerification).includes("-SmokePackages"),
     "Windows build must smoke-test both downloadable packages",
   );
   for (const marker of [
-    "Get-AuthenticodeSignature",
+    "Assert-ArtifactFile $setup",
+    "Assert-ArtifactFile $portable",
     "Start-Process `",
     '"/S"',
     '"t", $setup',
@@ -371,7 +412,7 @@ function validateWorkflow(workflow, finalizerSource, linuxVerifierSource, window
   );
   const stateCheck = stepNamed(stageDraft, "Check existing release state");
   const stateCheckIndex = steps.indexOf(stateCheck);
-  const uploadIndex = steps.findIndex(({ uses }) => uses === "softprops/action-gh-release@v2");
+  const uploadIndex = steps.findIndex(({ uses }) => isAction(uses, "softprops/action-gh-release"));
   assert(
     candidateIndex >= 0 && candidateIndex < stateCheckIndex && stateCheckIndex < uploadIndex,
     "Candidate validation and fail-closed state lookup must precede draft upload",
@@ -392,11 +433,15 @@ function validateWorkflow(workflow, finalizerSource, linuxVerifierSource, window
   const draftVerifiers = [
     ["verify-draft-macos", "Verify draft macOS trust"],
     ["verify-draft-linux", "Verify draft Linux packages"],
-    ["verify-draft-windows", "Verify draft Windows signatures"],
+    ["verify-draft-windows", "Verify draft Windows packages"],
   ];
   for (const [jobName, trustStep] of draftVerifiers) {
     const job = jobs[jobName];
     assert(job?.needs === "stage-draft", `${jobName} must wait for draft staging`);
+    assert(
+      job.permissions?.contents === "write",
+      `${jobName} needs push access to read draft releases`,
+    );
     assert(
       runText(stepNamed(job, "Download draft release")).includes("gh release download"),
       `${jobName} must download the draft release`,
@@ -417,7 +462,7 @@ function validateWorkflow(workflow, finalizerSource, linuxVerifierSource, window
     "Downloaded draft Linux packages must be installed and validated",
   );
   assert(
-    runText(stepNamed(jobs["verify-draft-windows"], "Verify draft Windows signatures")).includes(
+    runText(stepNamed(jobs["verify-draft-windows"], "Verify draft Windows packages")).includes(
       "-SmokePackages",
     ),
     "Downloaded draft Windows packages must be installed and extracted",
@@ -483,14 +528,15 @@ function validateWorkflow(workflow, finalizerSource, linuxVerifierSource, window
     .filter(([, job]) => job.permissions?.contents === "write")
     .map(([jobName]) => jobName);
   assert(
-    JSON.stringify(writeJobs) === JSON.stringify(["stage-draft", "publish"]),
-    "Only draft staging and final publication may have release write permission",
+    JSON.stringify(writeJobs) ===
+      JSON.stringify(["stage-draft", ...draftVerifiers.map(([jobName]) => jobName), "publish"]),
+    "Only draft staging, draft verification, and final publication may have release write permission",
   );
 
   const publishedVerifiers = [
     ["verify-published-macos", "Verify published macOS trust"],
     ["verify-published-linux", "Verify published Linux packages"],
-    ["verify-published-windows", "Verify published Windows signatures"],
+    ["verify-published-windows", "Verify published Windows packages"],
   ];
   for (const [jobName, trustStep] of publishedVerifiers) {
     const job = jobs[jobName];
@@ -516,7 +562,7 @@ function validateWorkflow(workflow, finalizerSource, linuxVerifierSource, window
   );
   assert(
     runText(
-      stepNamed(jobs["verify-published-windows"], "Verify published Windows signatures"),
+      stepNamed(jobs["verify-published-windows"], "Verify published Windows packages"),
     ).includes("-SmokePackages"),
     "Published Windows packages must be installed and extracted",
   );
@@ -541,6 +587,9 @@ const [
   windowsVerifierSource,
   desktopPackageSource,
   afterRemoveSource,
+  retrySource,
+  packageWindowsSource,
+  runElectronBuilderSource,
 ] = await Promise.all([
   parseYaml("apps/desktop/electron-builder.yml"),
   parseYaml(".github/workflows/ci.yml"),
@@ -550,10 +599,15 @@ const [
   readFile(path.join(scriptDir, "verify-windows-release.ps1"), "utf8"),
   readFile(path.join(scriptDir, "..", "package.json"), "utf8"),
   readFile(path.join(scriptDir, "..", "resources", "linux", "after-remove.sh"), "utf8"),
+  readFile(path.join(scriptDir, "github-download-retry.mjs"), "utf8"),
+  readFile(path.join(scriptDir, "package-windows.mjs"), "utf8"),
+  readFile(path.join(scriptDir, "run-electron-builder.mjs"), "utf8"),
 ]);
 
+await assertWorkflowActionPolicy(repoDir);
 await validateConfiguration(builderConfig, new DebugLogger(false));
 validateBuilderConfig(builderConfig, JSON.parse(desktopPackageSource), afterRemoveSource);
 validateCiWorkflow(ciWorkflow);
 validateWorkflow(workflow, finalizerSource, linuxVerifierSource, windowsVerifierSource);
+validateGithubDownloadRetry(retrySource, packageWindowsSource, runElectronBuilderSource);
 console.log("Release package and workflow configuration are valid.");

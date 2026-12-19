@@ -291,6 +291,7 @@ test("keeps the latest assistant content visible when the composer grows at the 
   try {
     const window = await harness.firstWindow();
     await createTimelineSession(window, "Bottom pinning session");
+    await expect(window.getByTestId("workbench")).toHaveCount(0);
 
     const finalMarker = "PIN_FINAL_ROW";
     const finalText = `${finalMarker} ${"visible above composer with width reflow ".repeat(10)}`;
@@ -343,7 +344,7 @@ test("keeps the latest assistant content visible when the composer grows at the 
       .toBeLessThanOrEqual(16);
 
     const diffPanel = window.locator(".diff-panel");
-    await window.keyboard.press(desktopShortcut("D"));
+    await window.keyboard.press(desktopShortcut("R"));
     await expect(diffPanel).toBeVisible();
     await expect(diffPanel.locator(".diff-panel__file-name")).toContainText("README.md");
     await expect(window.getByTestId("timeline-pane")).toBeVisible();
@@ -449,7 +450,7 @@ test("restores the true bottom when reopening a virtualized thread with oversize
 
     harness = await launchDesktop(userDataDir, { testMode: "background" });
     window = await harness.firstWindow();
-    await expect(window.locator(".topbar__session")).toHaveText(targetTitle);
+    await expect(window.locator(".chat-header__title")).toHaveText(targetTitle);
     await expect(
       window.locator(".timeline-item--assistant", { hasText: finalMarker }),
     ).toBeVisible();
@@ -458,7 +459,7 @@ test("restores the true bottom when reopening a virtualized thread with oversize
       .toBeLessThanOrEqual(16);
 
     await createTimelineSession(window, "Neighbor session");
-    await expect(window.locator(".topbar__session")).toHaveText("Neighbor session");
+    await expect(window.locator(".chat-header__title")).toHaveText("Neighbor session");
 
     await selectSession(window, targetTitle);
     const finalRow = window.locator(".timeline-item--assistant", { hasText: finalMarker });
@@ -501,10 +502,10 @@ test("keeps a virtualized thread off-bottom after switching sessions", async () 
     expect(preReopenMetrics.remainingFromBottom).toBeGreaterThan(500);
 
     await createTimelineSession(window, "Neighbor session");
-    await expect(window.locator(".topbar__session")).toHaveText("Neighbor session");
+    await expect(window.locator(".chat-header__title")).toHaveText("Neighbor session");
 
     await selectSession(window, targetTitle);
-    await expect(window.locator(".topbar__session")).toHaveText(targetTitle);
+    await expect(window.locator(".chat-header__title")).toHaveText(targetTitle);
     await expect
       .poll(async () => (await getTimelineScrollMetrics(window)).remainingFromBottom)
       .toBeGreaterThan(500);
@@ -528,9 +529,9 @@ test("restores a thread's saved off-bottom scroll position after switching sessi
     const neighborTitle = "Saved scroll neighbor";
     await createTimelineSession(window, targetTitle);
     await createTimelineSession(window, neighborTitle);
-    await expect(window.locator(".topbar__session")).toHaveText(neighborTitle);
+    await expect(window.locator(".chat-header__title")).toHaveText(neighborTitle);
     await selectSession(window, targetTitle);
-    await expect(window.locator(".topbar__session")).toHaveText(targetTitle);
+    await expect(window.locator(".chat-header__title")).toHaveText(targetTitle);
 
     const finalMarker = "SESSION_SWITCH_SCROLL_FINAL_ROW";
     await seedTranscriptMessages(harness, window, {
@@ -570,10 +571,10 @@ test("restores a thread's saved off-bottom scroll position after switching sessi
       .toBeGreaterThan(700);
 
     await selectSession(window, neighborTitle);
-    await expect(window.locator(".topbar__session")).toHaveText(neighborTitle);
+    await expect(window.locator(".chat-header__title")).toHaveText(neighborTitle);
 
     await selectSession(window, targetTitle);
-    await expect(window.locator(".topbar__session")).toHaveText(targetTitle);
+    await expect(window.locator(".chat-header__title")).toHaveText(targetTitle);
     await expect
       .poll(async () => (await getTimelineScrollMetrics(window)).remainingFromBottom)
       .toBeGreaterThan(300);
@@ -626,7 +627,7 @@ test("lands a reopened bottom-pinned thread without a smooth scroll from the top
       .toBeLessThanOrEqual(16);
 
     await createTimelineSession(window, "Open no smooth neighbor");
-    await expect(window.locator(".topbar__session")).toHaveText("Open no smooth neighbor");
+    await expect(window.locator(".chat-header__title")).toHaveText("Open no smooth neighbor");
     await selectSession(window, targetTitle);
     await expect(window.getByTestId("transcript")).toContainText(finalMarker);
     await expect
@@ -693,7 +694,7 @@ test("keeps a reopened virtualized long transcript stable", async () => {
 
     harness = await launchDesktop(userDataDir, { testMode: "background" });
     window = await harness.firstWindow();
-    await expect(window.locator(".topbar__session")).toHaveText(targetTitle);
+    await expect(window.locator(".chat-header__title")).toHaveText(targetTitle);
     const reopenedFinalRow = window.locator(".timeline-item--assistant", { hasText: finalMarker });
 
     await expectNoTimelineCollapseWindow(window, preReopenBaseline);
@@ -716,11 +717,8 @@ test("keeps a reopened virtualized long transcript stable", async () => {
       hasText: pinnedStream.fullText,
     });
     await expect(streamedRow).toBeVisible();
-    const streamedCompletionRow = window
-      .locator(".timeline-summary", { hasText: "Worked for" })
-      .last();
-    const streamedBaseline = await waitForStableVirtualizedBottom(window, streamedCompletionRow);
-    await expectStableTimelineWindow(window, streamedCompletionRow, streamedBaseline);
+    const streamedBaseline = await waitForStableVirtualizedBottom(window, streamedRow);
+    await expectStableTimelineWindow(window, streamedRow, streamedBaseline);
   } finally {
     await harness.close();
   }
@@ -742,6 +740,7 @@ test("keeps the mid-thread viewport stable when the composer grows away from the
   try {
     const window = await harness.firstWindow();
     await createTimelineSession(window, "Mid-thread pinning session");
+    await expect(window.getByTestId("workbench")).toHaveCount(0);
 
     const sentinelMarker = "MID_SENTINEL_ROW";
     const sentinelText = `${sentinelMarker} ${"should stay put during width reflow ".repeat(10)}`;
@@ -797,8 +796,10 @@ test("keeps the mid-thread viewport stable when the composer grows away from the
 
     const diffPanel = window.locator(".diff-panel");
     const beforeDiffSentinelY = (await sentinelRow.boundingBox())?.y ?? 0;
-    const beforeDiffScrollTop = (await getTimelineScrollMetrics(window)).scrollTop;
-    await window.keyboard.press(desktopShortcut("D"));
+    const beforeDiffMetrics = await getTimelineScrollMetrics(window);
+    const pane = window.getByTestId("timeline-pane");
+    const beforeDiffWidth = await pane.evaluate((element) => element.clientWidth);
+    await window.keyboard.press(desktopShortcut("R"));
     await expect(diffPanel).toBeVisible();
     await expect(diffPanel.locator(".diff-panel__file-name")).toContainText("README.md");
     await expect
@@ -807,13 +808,43 @@ test("keeps the mid-thread viewport stable when the composer grows away from the
         return rowBox ? Math.abs(rowBox.y - beforeDiffSentinelY) : Number.POSITIVE_INFINITY;
       })
       .toBeLessThanOrEqual(12);
+    // Width reflow changes row heights above the reader. The owner must adjust
+    // scrollTop to preserve the visible sentinel, not preserve the old offset.
     await expect
-      .poll(async () => {
-        const metrics = await getTimelineScrollMetrics(window);
-        return Math.abs(metrics.scrollTop - beforeDiffScrollTop);
-      })
-      .toBeLessThanOrEqual(12);
+      .poll(() => pane.evaluate((element) => element.clientWidth))
+      .toBeLessThan(beforeDiffWidth);
+    await test.info().attach("width-reflow", {
+      body: JSON.stringify({
+        before: { ...beforeDiffMetrics, width: beforeDiffWidth, sentinelY: beforeDiffSentinelY },
+        after: {
+          ...(await getTimelineScrollMetrics(window)),
+          width: await pane.evaluate((element) => element.clientWidth),
+          sentinelY: (await sentinelRow.boundingBox())?.y,
+        },
+      }),
+      contentType: "application/json",
+    });
     await expect(window.getByTestId("timeline-jump")).toHaveCount(0);
+    await expect
+      .poll(async () => (await getTimelineScrollMetrics(window)).remainingFromBottom)
+      .toBeGreaterThan(100);
+    await streamAssistantDeltas(harness, window, ["WIDTH_REFLOW_NEW_ACTIVITY"]);
+    await expect(window.getByTestId("timeline-jump")).toBeVisible();
+    await expect
+      .poll(() =>
+        sentinelRow.evaluate(async (row, expectedY) => {
+          let maximumDrift = 0;
+          for (let frame = 0; frame < 8; frame++) {
+            await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+            maximumDrift = Math.max(
+              maximumDrift,
+              Math.abs(row.getBoundingClientRect().y - expectedY),
+            );
+          }
+          return maximumDrift;
+        }, beforeDiffSentinelY),
+      )
+      .toBeLessThanOrEqual(12);
   } finally {
     await harness.close();
   }

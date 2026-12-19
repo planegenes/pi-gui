@@ -8,13 +8,17 @@
 .model-selector {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px;
   position: relative;
+  max-width: 100%;
 }
 
 .model-selector__anchor {
   position: relative;
   display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .model-selector__badge {
@@ -22,14 +26,17 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 24px;
-  padding: 2px 9px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
+  min-height: 28px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
   background: var(--surface-muted);
+  overflow-wrap: anywhere;
+  text-align: left;
   color: var(--muted-strong);
   font-size: 12px;
-  font-weight: 560;
+  font-weight: var(--font-medium);
   letter-spacing: -0.01em;
   transition:
     background var(--motion-base) var(--ease-out),
@@ -144,4 +151,59 @@
 .model-selector__item-meta {
   font-size: 11px;
   color: var(--muted);
+}
+
+/* Extension flags: set in New thread, shown read-only on a started thread */
+.extension-flags__dropdown {
+  min-width: 320px;
+  max-width: 420px;
+}
+
+.extension-flags__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+}
+
+.extension-flags__name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.extension-flags__flag {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.extension-flags__input {
+  flex: none;
+  width: 128px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  outline: none;
+}
+
+.extension-flags__input:focus {
+  border-color: var(--accent);
+}
+
+.extension-flags__badge--readonly {
+  cursor: default;
+}
+
+.model-selector__badge.extension-flags__badge--readonly:hover {
+  background: var(--surface-muted);
+  border-color: transparent;
+  color: var(--muted-strong);
 }

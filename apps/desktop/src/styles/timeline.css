@@ -18,52 +18,20 @@
   margin-inline: auto;
 }
 
+/* Rows stay in normal flow (placed by margin and height) so text selection finds the
+ * nearest line when a drag leaves the text; absolutely placed rows sent it to the top. */
 .timeline--virtualized {
-  display: block;
+  display: flow-root;
   position: relative;
 }
 
-/*
- * Full-width reading: the topbar toggle lifts the thread's reading measure so the
- * column uses the whole pane. Three caps stack up on a thread — the thread
- * wrapper (920px), the transcript (768px), and the composer panel's own column —
- * while settings, skills, extensions, and the new-thread surface reuse
- * `.conversation` for their own columns, so those are scoped out.
- */
-.shell--transcript-wide .conversation--thread,
-.shell--transcript-wide .composer:not(.new-thread__composer) .conversation--composer {
-  width: 100%;
-}
-
-/* `100%` rather than `none` so the cap can interpolate while the toggle animates. */
-.shell--transcript-wide .timeline {
-  max-width: 100%;
-}
-
-/*
- * The reading column changes width when the toggle flips, so let it follow over
- * the slow motion token instead of snapping. Dragging a shell resizer opts out,
- * otherwise the column would trail the pointer.
- */
-.conversation--thread,
-.timeline,
-.composer:not(.new-thread__composer) .conversation--composer {
-  transition:
-    width var(--motion-slow) var(--ease-out),
-    max-width var(--motion-slow) var(--ease-out);
-}
-
-body.shell-resizing .conversation--thread,
-body.shell-resizing .timeline,
-body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer {
-  transition: none;
-}
-
 .timeline__virtual-row {
-  left: 0;
-  position: absolute;
-  top: 0;
-  width: 100%;
+  isolation: isolate;
+  position: relative;
+}
+
+.timeline__virtual-row-content {
+  display: flow-root;
 }
 
 .timeline-pane {
@@ -71,15 +39,8 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
   min-height: 420px;
   background: transparent;
   position: relative;
-  max-height: calc(100vh - 320px);
-  /* Vertical scrolling belongs to the transcript; wide rows (code blocks, tool
-   * output, tables) own their own horizontal scrollers. Keeping the inline axis
-   * hidden also stops subpixel rounding from growing a stray scrollbar along the
-   * bottom edge. The stable gutter then keeps the column from shifting the moment
-   * the transcript starts scrolling. */
-  overflow-y: auto;
-  overflow-x: hidden;
-  scrollbar-gutter: stable;
+  max-height: calc(100vh - var(--window-titlebar-height) - 320px);
+  overflow: auto;
   overflow-anchor: none;
   /* Programmatic timeline scrolls (opening a thread, jump-to-latest,
    * transcript-update alignment) drive scrollTop directly. Leaving
@@ -90,9 +51,8 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
   scroll-behavior: auto;
 }
 
-/* Row wrapper holding the scrolling transcript. It takes over the vertical flex
- * growth the pane used to own, so the pane keeps its own bounded height and
- * internal scroll. */
+/* Row wrapper for the scrolling transcript. It takes the vertical flex growth
+ * the pane used to own, so the pane keeps its bounded height and internal scroll. */
 .timeline-surface {
   display: flex;
   flex: 1 1 auto;
@@ -105,82 +65,11 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
   min-height: 0;
   min-width: 0;
   max-height: none;
+  /* The scrollbar takes its width out of the right gutter, so the transcript
+   * lines up with the header and composer column on both sides. */
+  padding-inline: var(--thread-gutter) calc(var(--thread-gutter) - var(--scrollbar-size));
+  scrollbar-gutter: stable;
 }
-
-/* Prompt navigation rendered as the shell's right sidebar: a full-height column
- * that mirrors the left sidebar (own background, divider, internal scroll). */
-.timeline-context-rail {
-  min-height: 0;
-  min-width: 0;
-  overflow-y: auto;
-  padding: 16px 12px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  border-left: 1px solid var(--line);
-  background: var(--sidebar);
-}
-
-.enable-transparency .timeline-context-rail {
-  backdrop-filter: var(--glass-blur) var(--glass-saturation);
-}
-
-.timeline-context-rail__title {
-  color: var(--muted-soft);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  padding: 4px 0;
-}
-
-.timeline-context-rail__list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.timeline-context-rail__item {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  width: 100%;
-  padding: 5px 8px;
-  border: none;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--muted-strong);
-  font: inherit;
-  font-size: 12px;
-  line-height: 1.4;
-  text-align: left;
-  cursor: pointer;
-}
-
-.timeline-context-rail__item:hover {
-  background: var(--surface-muted);
-  color: var(--ink);
-}
-
-.timeline-context-rail__index {
-  flex-shrink: 0;
-  color: var(--muted-soft);
-  font-variant-numeric: tabular-nums;
-  font-size: 11px;
-}
-
-.timeline-context-rail__text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The rail's visibility is the user's topbar toggle plus a thread with more than
- * one prompt; App keeps its shell-level column at every window width. */
 
 .timeline-empty {
   color: var(--muted);
@@ -197,7 +86,7 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
   border-radius: var(--radius-pill);
   border: 1px solid var(--line);
   background: var(--surface);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--shadow-sm);
   color: var(--text-strong);
   font-size: 13px;
   font-weight: 600;
@@ -246,6 +135,22 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
   text-transform: uppercase;
 }
 
+/* An extension's custom message: its customType over the markdown, like terminal pi's
+ * [customType] label, kept quiet so it reads as a note beside the agent's reply. */
+.timeline-item--custom {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.timeline-item__custom-type {
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
 .timeline-item--user {
   display: flex;
   align-items: center;
@@ -255,15 +160,13 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
   gap: 8px;
 }
 
+/* In flow, so a revealed action never covers the row below it. The negative inset lines the
+   first icon up with the message text. */
 .timeline-item__actions {
-  position: absolute;
-  left: 0;
-  top: 100%;
-  z-index: 2;
   display: flex;
   align-items: center;
-  gap: 4px;
-  margin-top: 2px;
+  gap: 8px;
+  margin: 6px 0 0 -8px;
   opacity: 0;
   transform: translateY(-2px);
   transition:
@@ -303,7 +206,12 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
   font-weight: 500;
 }
 
-.timeline-item__action:hover {
+.timeline-item__action:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.timeline-item__action:hover:not(:disabled) {
   background: var(--surface-muted);
   border-color: var(--line);
   color: var(--ink);
@@ -312,10 +220,10 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
 .timeline-item__bubble {
   width: min(620px, 100%);
   min-width: 0;
-  padding: 13px 17px;
-  border-radius: var(--radius-3xl);
-  border: 1px solid var(--theme-bubble-border, var(--line));
-  background: var(--theme-bubble-bg, var(--main));
+  padding: 12px 16px;
+  border-radius: var(--radius-xl);
+  border: 1px solid transparent;
+  background: var(--surface-muted);
 }
 
 .timeline-item__attachments {
@@ -333,8 +241,8 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
 .timeline-item__attachment--image {
   width: 88px;
   height: 88px;
-  object-fit: cover;
   border-radius: var(--radius-xl);
+  overflow: hidden;
 }
 
 .timeline-item__attachment--file {
@@ -381,6 +289,7 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
   gap: 6px;
   color: var(--muted-soft);
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 
 .timeline-activity--error {
@@ -406,6 +315,7 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
   max-width: 100%;
   min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   padding: 0;
 }
@@ -445,6 +355,7 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
 
 .timeline-tool__header {
   flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -488,11 +399,16 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
 }
 
 .timeline-tool__label {
+  /* One line beside the chevron; the full command is in the expanded body. Capping the
+     width keeps a long label from wrapping onto its own line and orphaning the chevron. */
+  max-width: calc(100% - 20px);
+  min-width: 0;
+  overflow: hidden;
   color: var(--muted-strong);
   font-size: 13px;
   line-height: 1.45;
-  min-width: 0;
-  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .timeline-tool__detail {
@@ -669,6 +585,45 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
   letter-spacing: 0.01em;
 }
 
+/* ---- Working line ------------------------------------------------------ */
+
+/* A brighter band sweeps across the muted label, like the Codex and Cursor status lines. */
+.timeline-working {
+  display: flex;
+  align-items: center;
+  min-height: 20px;
+  font-size: 13px;
+  /* Hold the width steady as the elapsed seconds tick, like the header timer. */
+  font-variant-numeric: tabular-nums;
+  /* Status, not transcript: a drag past the end of the reply above leaves it out. */
+  user-select: none;
+}
+
+.timeline-working__label {
+  color: transparent;
+  background: linear-gradient(
+      90deg,
+      var(--muted-soft) 0%,
+      var(--muted-soft) 35%,
+      var(--text-strong) 50%,
+      var(--muted-soft) 65%,
+      var(--muted-soft) 100%
+    )
+    0 0 / 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: working-shimmer 2s linear infinite;
+}
+
+@keyframes working-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+
 /* ---- Loading skeleton --------------------------------------------------- */
 
 .transcript-skeleton {
@@ -757,6 +712,30 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
   font-size: 13px;
 }
 
+.transcript-hydrate-error {
+  padding: var(--space-4);
+  border-radius: var(--radius-xl);
+  border: 1px dashed var(--line-strong);
+  background: var(--surface-overlay-muted);
+}
+
+.transcript-hydrate-error h2 {
+  margin: 0 0 var(--space-2);
+  font-size: 17px;
+  letter-spacing: var(--tracking-tight);
+}
+
+.transcript-hydrate-error p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.transcript-hydrate-error__actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
 /* ---- Inline diff -------------------------------------------------------- */
 
 .diff-inline {
@@ -809,7 +788,8 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
   color: var(--text-strong);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 9px;
+  gap: 12px;
+  font-size: var(--text-base);
   line-height: 1.65;
   max-width: 100%;
   min-width: 0;
@@ -843,15 +823,15 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
 }
 
 .message__content code {
-  font-family: "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: 0.92em;
 }
 
 .message__content :not(pre) > code {
   padding: 0.1em 0.38em;
   border-radius: var(--radius-sm);
-  background: var(--theme-code-bg, var(--code-inline-bg));
-  color: var(--theme-code-ink, var(--code-ink));
+  background: var(--code-inline-bg);
+  color: var(--code-ink);
 }
 
 .message__content pre {
@@ -861,9 +841,9 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
   overflow: auto;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-  background: var(--theme-code-bg, var(--code-block-bg));
-  color: var(--theme-code-ink, var(--code-ink));
-  border: 1px solid var(--theme-code-border, var(--code-border));
+  background: var(--code-block-bg);
+  color: var(--code-ink);
+  border: 1px solid var(--code-border);
 }
 
 .message__content pre code {
@@ -905,9 +885,56 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
   color: var(--muted-strong);
 }
 
+/* Fenced code line numbering — one flex row per logical source line. That is
+   what keeps wrapping honest: a wrapped line grows taller but keeps a single
+   number on its first visual row, and a gutter selection covers every visual
+   row of the lines in range. */
+.code-line {
+  display: flex;
+  /* The gutter spans the whole row, so the number stays on the first visual row
+     while wrapped rows keep a full-height drag target. */
+  align-items: stretch;
+  /* Keeps blank lines from collapsing to zero height. */
+  min-height: calc(1em * 1.65);
+  min-height: 1lh;
+}
+
+.code-line__number {
+  flex: 0 0 auto;
+  /* One column width for every row, so numbers stay right-aligned as the
+     digit count grows. */
+  width: calc(var(--code-line-gutter-digits, 1) * 1ch + 10px);
+  padding-right: 10px;
+  text-align: right;
+  color: var(--muted-soft);
+  cursor: pointer;
+  /* Numbers are chrome: never selectable, never copied with the code. */
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.code-line__number:hover {
+  color: var(--muted-strong);
+}
+
+.code-line--selected {
+  background: var(--accent-tint-bg);
+}
+
+.code-line--selected .code-line__number {
+  color: var(--accent);
+}
+
+.code-line__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: inherit;
+  white-space: inherit;
+}
+
 .message__content blockquote {
   padding-left: 12px;
-  border-left: 3px solid var(--theme-control-border, var(--line-strong));
+  border-left: 3px solid var(--line-strong);
   color: var(--muted-strong);
 }
 
@@ -917,6 +944,24 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
 }
 
 .message__content a:hover {
+  text-decoration: underline;
+}
+
+.message__content .message__file-link {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  line-height: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+
+.message__content .message__file-link:hover,
+.message__content .message__file-link:focus-visible {
   text-decoration: underline;
 }
 
@@ -957,8 +1002,222 @@ body.shell-resizing .composer:not(.new-thread__composer) .conversation--composer
     animation: none;
   }
 
+  /* The ticking elapsed time still shows the run is alive. */
+  .timeline-working__label {
+    color: var(--muted-soft);
+    background: none;
+    animation: none;
+  }
+
   .timeline-item__actions {
     transition: opacity var(--motion-fast) var(--ease-out);
     transform: none;
   }
+}
+
+/* Search belongs above the viewport, not inside its scroll coordinates. */
+.timeline-column {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* ---- Turn changes card -------------------------------------------------- */
+
+.turn-changes {
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-3xl);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.turn-changes__header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.turn-changes__glyph {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-muted);
+  color: var(--muted-strong);
+}
+
+.turn-changes__glyph svg {
+  width: 20px;
+  height: 20px;
+}
+
+.turn-changes__summary {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.turn-changes__title {
+  color: var(--ink);
+  font-size: var(--text-base);
+  font-weight: var(--font-medium);
+}
+
+.turn-changes__review {
+  flex-shrink: 0;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.turn-changes__review:hover {
+  background: var(--surface-muted);
+}
+
+.turn-changes__files {
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+}
+
+.turn-changes__file {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 7px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.turn-changes__file:hover:not(:disabled) {
+  background: var(--overlay-hover);
+}
+
+.turn-changes__file:focus-visible,
+.turn-changes__review:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.turn-changes__path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.turn-changes__dir {
+  color: var(--muted-path);
+}
+
+.turn-changes__stats {
+  display: inline-flex;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.turn-changes__added {
+  color: var(--success);
+}
+
+.turn-changes__removed {
+  color: var(--error);
+}
+
+.turn-changes__binary,
+.turn-changes__more {
+  color: var(--muted);
+}
+/* Extension cards: the "Edited N files" shell, tone as a word, rows like file rows */
+.extension-card__subtitle {
+  color: var(--muted-soft);
+  font-size: 13px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.extension-card__tone {
+  flex-shrink: 0;
+  color: var(--muted-soft);
+  font-size: 12px;
+}
+
+.extension-card--error .extension-card__tone {
+  color: var(--error-ink);
+}
+
+.extension-card__row {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  padding: 7px 14px;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.extension-card__label {
+  flex-shrink: 0;
+  min-width: 72px;
+  color: var(--muted-soft);
+}
+
+.extension-card__value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.extension-card__action .extension-card__label {
+  color: var(--ink);
+}
+
+.extension-card__action-target {
+  flex-shrink: 1;
+  color: var(--muted-path);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timeline-tool__images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 6px 0 2px 22px;
+}
+
+.timeline-tool__image {
+  width: 160px;
+  height: 120px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  overflow: hidden;
+}
+
+.timeline-tool__image img {
+  object-fit: contain;
 }

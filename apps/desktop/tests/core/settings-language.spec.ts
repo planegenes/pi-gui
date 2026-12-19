@@ -1,129 +1,122 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import { resolveLocale } from "../../src/i18n/preference";
+import { translatorFor } from "../../src/i18n/translate";
 import {
+  type DesktopHarness,
   desktopShortcut,
-  getDesktopState,
   launchDesktop,
   makeUserDataDir,
   makeWorkspace,
-  waitForWorkspaceByPath,
 } from "../helpers/electron-app";
 
-/**
- * The test harness pins `PI_APP_LOCALE=en` for every other spec (they assert
- * English copy). This suite removes that pin so the *stored preference* is what
- * decides the language — the real user-facing path.
- */
-const NO_LOCALE_PIN = { PI_APP_LOCALE: undefined };
+const english = translatorFor("en");
+const chinese = translatorFor("zh-CN");
 
-test("language preference translates the shell and survives a restart", async () => {
+async function openAppearance(window: Page) {
+  await window.keyboard.press(desktopShortcut(","));
+  const surface = window.getByTestId("settings-surface");
+  await expect(surface).toBeVisible();
+  await surface.getByRole("button", { name: /^(Appearance|外观)$/ }).click();
+  return surface;
+}
+
+function languagePicker(window: Page) {
+  return window.getByRole("combobox", { name: /^(Language|语言)$/ });
+}
+
+async function openSecondWindow(harness: DesktopHarness): Promise<Page> {
+  const existing = new Set(harness.electronApp.windows());
+  // The app's native New Window shortcut is handled in before-input-event.
+  await harness.electronApp.evaluate(
+    ({ BrowserWindow }, modifier) => {
+      BrowserWindow.getAllWindows()[0]?.webContents.sendInputEvent({
+        type: "keyDown",
+        keyCode: "n",
+        modifiers: [modifier, "shift"],
+      });
+    },
+    process.platform === "darwin" ? "meta" : "control",
+  );
+  await expect.poll(() => harness.electronApp.windows().length).toBe(existing.size + 1);
+  const opened = harness.electronApp.windows().find((candidate) => !existing.has(candidate));
+  if (!opened) throw new Error("Expected New Window to create a second desktop window");
+  await opened.waitForLoadState("domcontentloaded");
+  return opened;
+}
+
+test("Settings switches to Simplified Chinese and back, and the choice survives a restart", async () => {
+  test.setTimeout(90_000);
   const userDataDir = await makeUserDataDir();
   const workspacePath = await makeWorkspace("settings-language");
-  let harness = await launchDesktop(userDataDir, {
-    initialWorkspaces: [workspacePath],
-    testMode: "background",
-    envOverrides: NO_LOCALE_PIN,
-  });
+  const launch = () => launchDesktop(userDataDir, { initialWorkspaces: [workspacePath] });
 
+  const firstRun = await launch();
   try {
-    const window = await harness.firstWindow();
-    await waitForWorkspaceByPath(window, workspacePath);
+    const window = await firstRun.firstWindow();
+    const surface = await openAppearance(window);
 
-    await window.keyboard.press(desktopShortcut(","));
-    await expect(window.getByTestId("settings-surface")).toBeVisible();
+    // Until the user picks one, the language follows the OS.
+    await expect(languagePicker(window)).toHaveValue("system");
+    const systemLanguages = await window.evaluate(() => [...navigator.languages]);
+    const systemLocale = resolveLocale("system", systemLanguages);
+    await expect(window.locator("html")).toHaveAttribute("lang", systemLocale);
 
-    // Each language is labelled in its own language inside the picker, and the
-    // picker itself is found by test id so this spec is language-agnostic.
-    const settingsSurface = window.getByTestId("settings-surface");
-    const languagePicker = settingsSurface.getByTestId("settings-language");
-    await expect(languagePicker).toBeVisible();
-    await expect(languagePicker).toHaveAttribute("aria-haspopup", "menu");
+    await languagePicker(window).selectOption("zh-CN");
+    await expect(window.locator("html")).toHaveAttribute("lang", "zh-CN");
+    // The page re-renders in place: header, navigation and controls, no restart.
+    await expect(
+      surface.getByRole("heading", { name: chinese("settings.nav.appearance") }),
+    ).toBeVisible();
+    await expect(
+      surface.getByRole("button", { name: chinese("settings.nav.providers") }),
+    ).toBeVisible();
+    await expect(surface).toContainText(chinese("settings.appearance.transparency.title"));
+    await expect(surface).not.toContainText(english("settings.appearance.transparency.title"));
 
-    const openMenuAndSelect = async (label: string) => {
-      await languagePicker.click();
-      const menu = settingsSurface.getByRole("menu");
-      await expect(menu).toBeVisible();
-      await settingsSurface.getByRole("menuitemradio", { name: label }).click();
-      await expect(menu).toBeHidden();
-    };
-
-    await languagePicker.click();
-    const optionValues = await settingsSurface
-      .getByRole("menu")
-      .locator("[data-value]")
-      .evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).dataset.value));
-    // Options are derived from the shipped i18n resources, not hard-coded.
-    expect(optionValues).toEqual(["system", "en", "zh-CN"]);
-    await window.keyboard.press("Escape");
-    await expect(settingsSurface.getByRole("menu")).toBeHidden();
-
-    await openMenuAndSelect("简体中文");
-    await expect.poll(async () => (await getDesktopState(window)).locale).toBe("zh-CN");
-    await expect(window.getByRole("button", { name: "通用", exact: true })).toBeVisible();
-    await expect.poll(() => window.evaluate(() => document.documentElement.lang)).toBe("zh-CN");
-
-    await openMenuAndSelect("English");
-    await expect.poll(async () => (await getDesktopState(window)).locale).toBe("en");
-    await expect(window.getByRole("button", { name: "General", exact: true })).toBeVisible();
-
-    // Leave it on Chinese so the restart proves a non-default value persists.
-    await openMenuAndSelect("简体中文");
-    await expect.poll(async () => (await getDesktopState(window)).locale).toBe("zh-CN");
+    // Other pages read Chinese too.
+    await surface.getByRole("button", { name: chinese("settings.nav.notifications") }).click();
+    await expect(
+      surface.getByRole("heading", { name: chinese("settings.nav.notifications") }),
+    ).toBeVisible();
+    await surface.getByRole("button", { name: chinese("settings.nav.appearance") }).click();
   } finally {
-    await harness.close();
+    await firstRun.close();
   }
 
-  harness = await launchDesktop(userDataDir, {
-    initialWorkspaces: [workspacePath],
-    testMode: "background",
-    envOverrides: NO_LOCALE_PIN,
-  });
-
+  const secondRun = await launch();
   try {
-    const window = await harness.firstWindow();
-    await waitForWorkspaceByPath(window, workspacePath);
+    const window = await secondRun.firstWindow();
+    await expect(window.locator("html")).toHaveAttribute("lang", "zh-CN");
+    const surface = await openAppearance(window);
+    await expect(languagePicker(window)).toHaveValue("zh-CN");
+    await expect(surface).toContainText(chinese("settings.appearance.transparency.title"));
 
-    await expect
-      .poll(async () => (await getDesktopState(window)).localePreference)
-      .toBe("zh-CN");
-    await expect.poll(async () => (await getDesktopState(window)).locale).toBe("zh-CN");
-    await expect
-      .poll(async () => {
-        const raw = await readFile(join(userDataDir, "ui-state.json"), "utf8");
-        const persisted = JSON.parse(raw) as {
-          readonly localePreference?: unknown;
-          readonly version?: unknown;
-        };
-        return `${persisted.localePreference}:${persisted.version}`;
-      })
-      .toBe("zh-CN:18");
-
-    await window.keyboard.press(desktopShortcut(","));
-    await expect(window.getByTestId("settings-surface")).toBeVisible();
-    await expect(window.getByRole("button", { name: "通用", exact: true })).toBeVisible();
+    // Back to English: an explicit choice wins over the OS language.
+    await languagePicker(window).selectOption("en");
+    await expect(window.locator("html")).toHaveAttribute("lang", "en");
+    await expect(surface.getByRole("heading", { name: "Appearance" })).toBeVisible();
+    await expect(surface).toContainText("Window transparency");
+    await expect(surface).not.toContainText(chinese("settings.appearance.transparency.title"));
   } finally {
-    await harness.close();
+    await secondRun.close();
   }
 });
 
-test("PI_APP_LOCALE overrides the stored preference", async () => {
+test("a language picked in one window applies to the other open windows", async () => {
+  test.setTimeout(60_000);
   const userDataDir = await makeUserDataDir();
-  const workspacePath = await makeWorkspace("settings-language-override");
-  const harness = await launchDesktop(userDataDir, {
-    initialWorkspaces: [workspacePath],
-    testMode: "background",
-    envOverrides: { PI_APP_LOCALE: "zh-CN" },
-  });
-
+  const workspacePath = await makeWorkspace("settings-language-windows");
+  const harness = await launchDesktop(userDataDir, { initialWorkspaces: [workspacePath] });
   try {
-    const window = await harness.firstWindow();
-    await waitForWorkspaceByPath(window, workspacePath);
-
-    // The override forces the rendered language without touching what the user
-    // chose, which is exactly what the other 80+ specs rely on.
-    await expect.poll(async () => (await getDesktopState(window)).locale).toBe("zh-CN");
-    await expect.poll(async () => (await getDesktopState(window)).localePreference).toBe("system");
+    const first = await harness.firstWindow();
+    const second = await openSecondWindow(harness);
+    await openAppearance(first);
+    await languagePicker(first).selectOption("zh-CN");
+    await expect(first.locator("html")).toHaveAttribute("lang", "zh-CN");
+    await expect(second.locator("html")).toHaveAttribute("lang", "zh-CN");
+    const secondSurface = await openAppearance(second);
+    await expect(languagePicker(second)).toHaveValue("zh-CN");
+    await expect(secondSurface).toContainText(chinese("settings.appearance.transparency.title"));
   } finally {
     await harness.close();
   }

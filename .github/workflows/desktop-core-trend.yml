@@ -18,11 +18,11 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -30,16 +30,12 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      - name: Build desktop
-        run: pnpm --filter @pi-gui/desktop build
-
       - name: Run desktop core once
         env:
           PI_APP_TEST_MODE: background
           PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/apps/desktop/test-results/desktop-core-trend.json
         run: >-
-          pnpm --filter @pi-gui/desktop run test:e2e:runner --
-          apps/desktop/tests/core
+          pnpm --filter @pi-gui/desktop run test:e2e:core
           --workers=1
           --retries=0
           --reporter=line,json
@@ -53,7 +49,7 @@ jobs:
 
       - name: Upload desktop core trend artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: desktop-core-trend-${{ github.run_id }}-${{ github.run_attempt }}
           path: apps/desktop/test-results/

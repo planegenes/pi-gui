@@ -1,6 +1,3 @@
-import { join } from "node:path";
-import type { AuthStorage, ModelRegistry } from "@earendil-works/pi-coding-agent";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type {
   SessionCatalogSnapshot,
   WorkspaceCatalogSnapshot,
@@ -14,7 +11,6 @@ import type {
 } from "@pi-gui/session-driver/types";
 import type {
   CreateSessionOptions,
-  DiscoverPiProjectsResult,
   ForkSessionOptions,
   ForkSessionResult,
   HostUiResponse,
@@ -22,6 +18,7 @@ import type {
   SessionEventListener,
   SessionModelSelection,
   SessionRef,
+  SessionRunOutcome,
   SessionSnapshot,
   SessionMessageInput,
   Unsubscribe,
@@ -34,11 +31,6 @@ import {
 } from "./session-supervisor.js";
 import { RuntimeSupervisor, type RuntimeSupervisorOptions } from "./runtime-supervisor.js";
 import { createRuntimeDependencies } from "./runtime-deps.js";
-import type { ModelCatalogOverlay } from "./model-catalog-overlay.js";
-import {
-  aggregateDiscoveredProjects,
-  readWorkspaceHistoryProjects,
-} from "./pi-project-discovery.js";
 import { generateThreadTitle, type GenerateThreadTitleOptions } from "./thread-title-generator.js";
 
 export interface PiSdkDriverConfig extends PiSdkDriverOptions, RuntimeSupervisorOptions {}
@@ -46,9 +38,6 @@ export interface PiSdkDriverConfig extends PiSdkDriverOptions, RuntimeSupervisor
 export class PiSdkDriver implements SessionDriver {
   private readonly supervisor: SessionSupervisor;
   private readonly agentDir: string;
-  private readonly authStorage: AuthStorage;
-  private readonly modelRegistry: ModelRegistry;
-  private readonly modelCatalogOverlay: ModelCatalogOverlay;
   private readonly generateThreadTitleOverride:
     | ((
         workspace: WorkspaceRef,
@@ -60,16 +49,9 @@ export class PiSdkDriver implements SessionDriver {
   constructor(options: PiSdkDriverConfig = {}) {
     const deps = createRuntimeDependencies(options);
     this.agentDir = deps.agentDir;
-    this.authStorage = deps.authStorage;
-    this.modelRegistry = deps.modelRegistry;
-    this.modelCatalogOverlay = deps.modelCatalogOverlay;
     this.generateThreadTitleOverride = options.generateThreadTitleOverride;
 
-    this.supervisor = new SessionSupervisor({
-      ...options,
-      modelRegistry: deps.modelRegistry,
-      modelCatalogOverlay: deps.modelCatalogOverlay,
-    });
+    this.supervisor = new SessionSupervisor({ ...options, agentDir: deps.agentDir });
     this.runtimeSupervisor = new RuntimeSupervisor({ ...options, ...deps });
   }
 
@@ -91,6 +73,13 @@ export class PiSdkDriver implements SessionDriver {
 
   archiveSession(sessionRef: SessionRef): Promise<void> {
     return this.supervisor.archiveSession(sessionRef);
+  }
+
+  archiveSessionIfIdle(
+    sessionRef: SessionRef,
+    expect?: { readonly lastRunOutcome?: SessionRunOutcome },
+  ): Promise<void> {
+    return this.supervisor.archiveSessionIfIdle(sessionRef, expect);
   }
 
   unarchiveSession(sessionRef: SessionRef): Promise<void> {
@@ -132,6 +121,11 @@ export class PiSdkDriver implements SessionDriver {
     return this.supervisor.reloadSession(sessionRef);
   }
 
+  /** Reloads now, or when the running turn or compaction ends. */
+  reloadSessionWhenIdle(sessionRef: SessionRef): Promise<"reloaded" | "deferred"> {
+    return this.supervisor.reloadSessionWhenIdle(sessionRef);
+  }
+
   getSessionTree(sessionRef: SessionRef): Promise<SessionTreeSnapshot> {
     return this.supervisor.getSessionTree(sessionRef);
   }
@@ -164,21 +158,6 @@ export class PiSdkDriver implements SessionDriver {
     return this.supervisor.listWorkspaces();
   }
 
-  /**
-   * Every directory pi has been used in, read from pi's own session store under
-   * this driver's agent dir plus the optional `pi-workspace-history` extension
-   * index. Read-only: nothing is created and no project folder is touched beyond
-   * a directory read, so deleted projects are reported too.
-   */
-  async discoverPiProjects(): Promise<DiscoverPiProjectsResult> {
-    const sessions = await SessionManager.listAll(join(this.agentDir, "sessions"));
-    const history = await readWorkspaceHistoryProjects(this.agentDir);
-    return aggregateDiscoveredProjects(
-      sessions.map((session) => ({ cwd: session.cwd, modified: session.modified })),
-      history,
-    );
-  }
-
   listSessions(workspaceId?: WorkspaceId): Promise<SessionCatalogSnapshot> {
     return this.supervisor.listSessions(workspaceId);
   }
@@ -199,8 +178,9 @@ export class PiSdkDriver implements SessionDriver {
     return this.supervisor.renameWorkspace(workspaceId, displayName);
   }
 
-  removeWorkspace(workspaceId: WorkspaceId): Promise<void> {
-    return this.supervisor.removeWorkspace(workspaceId);
+  async removeWorkspace(workspaceId: WorkspaceId): Promise<void> {
+    await this.supervisor.removeWorkspace(workspaceId);
+    this.runtimeSupervisor.removeWorkspace(workspaceId);
   }
 
   getTranscript(sessionRef: SessionRef) {
@@ -222,17 +202,11 @@ export class PiSdkDriver implements SessionDriver {
             ? override
             : generateThreadTitle(workspace, options, {
                 agentDir: this.agentDir,
-                authStorage: this.authStorage,
-                modelRegistry: this.modelRegistry,
-                modelCatalogOverlay: this.modelCatalogOverlay,
               }),
       );
     }
     return generateThreadTitle(workspace, options, {
       agentDir: this.agentDir,
-      authStorage: this.authStorage,
-      modelRegistry: this.modelRegistry,
-      modelCatalogOverlay: this.modelCatalogOverlay,
     });
   }
 }

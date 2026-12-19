@@ -2,12 +2,13 @@ import { access, realpath, stat, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
   ModelRegistry,
+  ModelRuntime,
   SessionManager,
   type AgentSessionRuntime,
   type AgentSession,
   type AgentSessionEvent,
   type CreateAgentSessionOptions,
-  type ExtensionFactory,
+  type InlineExtension,
   type ExtensionCommandContextActions,
   type ExtensionUIDialogOptions,
   type ExtensionUIContext,
@@ -26,6 +27,7 @@ import type {
 } from "@pi-gui/session-driver/types";
 import type {
   CreateSessionOptions,
+  ExtensionFlagValues,
   ForkSessionOptions,
   ForkSessionResult,
   HostUiRequest,
@@ -35,35 +37,42 @@ import type {
   SessionEventListener,
   SessionModelSelection,
   SessionRef,
+  SessionRunOutcome,
+  SessionPlanLimits,
   SessionSnapshot,
+  SessionUsageSnapshot,
+  SessionSchemaInfo,
   SessionStatus,
+  SessionTranscriptCustomMessage,
+  SessionTranscriptItem,
+  SessionTranscriptMessage,
   Unsubscribe,
   WorkspaceId,
   WorkspaceRef,
 } from "@pi-gui/session-driver";
 import type { RuntimeCommandRecord } from "@pi-gui/session-driver/runtime-types";
+import { isMissingFileError, JsonCatalogStore } from "@pi-gui/catalogs/node";
+import type { SessionFileCatalogStorage } from "@pi-gui/catalogs";
+import { sessionKey } from "@pi-gui/session-driver";
+import { buildSessionSchemaInfo, readSessionFileSchemaVersion } from "./session-schema.js";
 import {
-  isMissingFileError,
-  JsonCatalogStore,
-  type SessionFileCatalogStorage,
-} from "./json-catalog-store.js";
+  gatedBuiltinExtensions,
+  type BuiltinExtension,
+  type BuiltinExtensionEnabled,
+} from "./builtin-extensions.js";
+import { piAddonExtensions } from "./pi-addon-extensions.js";
 import {
-  buildSessionSchemaInfo,
-  readSessionFileSchemaVersion,
-  type SessionSchemaInfo,
-} from "./session-schema.js";
-import {
-  buildOwnLease,
+  acquireLeaseFile,
   currentLeaseIdentity,
   defaultIsPidAlive,
+  DEFAULT_LEASE_HEARTBEAT_MS,
   DEFAULT_LEASE_TTL_MS,
   type LeaseIdentity,
-  leaseBlocksBinding,
-  readLeaseSnapshot,
-  removeLeaseFile,
+  type LeaseStalenessOptions,
+  refreshLeaseFile,
+  releaseLeaseFile,
   sessionLeasePath,
   SessionLeasedError,
-  writeLeaseFile,
 } from "./session-lease.js";
 import {
   applyHostUiRequestToExtensionUiState,
@@ -82,39 +91,101 @@ import {
   deriveSessionConfig,
   deriveWorkspaceTitle,
   determineRunOutcome,
+  displayMessagesFromSession,
   extractPreview,
-  forcePersistSession,
   injectFileAttachmentPreamble,
+  isExtensionCardEntry,
+  isExtensionPinEntry,
   messageText,
   nowIso,
+  persistedToolOutput,
   previewFromSessionInfo,
-  sessionKey,
+  shouldPersistSnapshotForAgentEvent,
   shouldTailFromDisk,
   singleFlight,
   titleFromSessionInfo,
   toSessionErrorInfo,
   transcriptFromMessages,
+  transcriptFromSession,
+  transcriptItemFromCardEntry,
+  transcriptItemFromPinEntry,
+  customMessageTranscriptItem,
+  isHiddenCustomMessage,
+  lastRunOutcome,
+  newestReplyEntryId,
   truncate,
   workspaceToRef,
+  type RunOutcome,
 } from "./session-supervisor-utils.js";
-import type { SessionTranscriptItem, SessionTranscriptMessage } from "./transcript.js";
-import type { ModelCatalogOverlay } from "./model-catalog-overlay.js";
+import { forcePersistPiSession } from "./compat/pi-session-persistence.js";
+import { createTurnCaptureExtension } from "./turn-capture.js";
+import { createTranscriptIdentityExtension } from "./transcript-identity.js";
+import { createPlanLimitsExtension, readSessionUsage } from "./session-usage.js";
+import {
+  createDesktopExtensionBridge,
+  type PiDesktopExtensionObserver,
+} from "./desktop-extension-bridge.js";
 import {
   createAgentSessionRuntimeWithNpmFallback,
   type PiCreateAgentSessionOptions,
+  type PiModelInfo,
 } from "./npm-package-fallback.js";
+
+type RuntimeModel = NonNullable<ReturnType<ModelRuntime["getModel"]>>;
+
+function requireModel(modelRuntime: ModelRuntime, provider: string, modelId: string): RuntimeModel {
+  const model = modelRuntime.getModel(provider, modelId);
+  if (!model) {
+    throw new Error(`Unknown model ${provider}:${modelId}`);
+  }
+  return model;
+}
+
+/**
+ * Resolve a model against a live session's runtime.
+ *
+ * The runtime was built when the session was created, so a provider added since
+ * then — a custom provider set up in Settings, say — is not in it yet. Refreshing
+ * on a miss reloads `models.json` and reapplies the session's own extension
+ * registrations, which is what makes a freshly added model selectable without
+ * reopening the session.
+ */
+async function requireSessionModel(
+  modelRuntime: ModelRuntime,
+  provider: string,
+  modelId: string,
+): Promise<RuntimeModel> {
+  const model = modelRuntime.getModel(provider, modelId);
+  if (model) {
+    return model;
+  }
+  await modelRuntime.refresh({ allowNetwork: false });
+  return requireModel(modelRuntime, provider, modelId);
+}
 
 export interface PiSdkDriverOptions {
   readonly catalogFilePath?: string;
   /** Existing owner for catalog state. Takes precedence over catalogFilePath when provided. */
   readonly catalogStorage?: SessionFileCatalogStorage;
   readonly createAgentSessionRuntimeImpl?: (
-    options?: CreateAgentSessionOptions,
+    options?: PiCreateAgentSessionOptions,
   ) => Promise<AgentSessionRuntime>;
-  readonly modelRegistry?: ModelRegistry;
-  /** pi.dev catalog overlay so catalog-only models resolve in sessions too. */
-  readonly modelCatalogOverlay?: ModelCatalogOverlay;
-  readonly extensionFactories?: readonly ExtensionFactory[];
+  readonly agentDir?: string;
+  readonly builtinExtensions?: readonly BuiltinExtension[];
+  /** Opens MCP sign-in pages; pi opens the platform browser when omitted. */
+  readonly openUrl?: (url: string) => void;
+  /** Read each time a session loads or reloads its extensions; defaults to enabled. */
+  readonly isBuiltinExtensionEnabled?: BuiltinExtensionEnabled;
+  /**
+   * Flag values a session started with, re-applied whenever its closed pi session
+   * reopens, since pi reads flags only when it loads extensions.
+   */
+  readonly extensionFlagValuesForSession?: (
+    sessionRef: SessionRef,
+  ) => ExtensionFlagValues | undefined;
+  readonly desktopExtensions?: PiDesktopExtensionObserver;
+  readonly onTurnCaptureBoundary?: import("@pi-gui/session-driver").TurnCaptureObserver;
+  readonly turnCaptureTimeoutMs?: number;
   readonly generateThreadTitleOverride?: (
     workspace: WorkspaceRef,
     options: import("./thread-title-generator.js").GenerateThreadTitleOptions,
@@ -125,6 +196,9 @@ export interface SyncWorkspaceResult {
   readonly workspace: WorkspaceRef;
   readonly sessions: SessionCatalogSnapshot["sessions"];
 }
+
+/** A send as the supervisor runs it; only a direct send revives an archived thread. */
+type SendInput = SessionMessageInput & { readonly revivesArchived?: boolean };
 
 interface ManagedSessionRecord {
   ref: SessionRef;
@@ -139,7 +213,48 @@ interface ManagedSessionRecord {
   preview: string | undefined;
   config: SessionConfig | undefined;
   runningRunId: string | undefined;
+  cancellationRequested: boolean;
+  /** A prompt is in Pi's pre-run steps (input handlers, auth, before_agent_start). */
+  promptStarting: boolean;
+  /**
+   * Stop arrived before Pi started its run (input handlers, auth), where Pi's abort is a
+   * no-op; abort at agent_start. From before_agent_start on, Pi handles the abort itself.
+   */
+  abortOnRunStart: boolean;
+  pendingRunOutcome: RunOutcome | undefined;
+  /**
+   * The newest reply entry when pi settled a run it reports aborted; cleared when the next
+   * run starts. Saved in the session catalog so it survives a restart.
+   */
+  stoppedReplyId: string | undefined;
+  /**
+   * pi started a run (agent_start) and has not published agent_settled yet. A Stop can end
+   * the visible run first, while extension agent_settled handlers still run.
+   */
+  runAwaitingSettle: boolean;
+  /** The user stopped the run in runAwaitingSettle; only its agent_settled clears this. */
+  stopBeforeSettle: boolean;
   queuedMessages: SessionQueuedMessage[];
+  /** Taken off the queue to start a turn; shown in the transcript when pi starts it. */
+  startingQueuedMessage: SessionQueuedMessage | undefined;
+  queuedStartScheduled: boolean;
+  /** The latest rebuild of pi's queue from queuedMessages (see changeQueue). */
+  piQueueSync: Promise<void>;
+  /** An idle point arrived while a start was scheduled; check again when it finishes. */
+  queuedStartRecheck: boolean;
+  /** Sends accepted but still awaiting reload settlement, before promptStarting is set. */
+  sendsSettling: number;
+  /** Queue changes accepted but not yet applied (see queueStep). */
+  queueStepsPending: number;
+  /**
+   * Queued messages that already started. The app's list can still hold one for a moment, and a
+   * queue change sent from it must not queue it again.
+   */
+  startedQueuedMessageIds: Set<string>;
+  /** Every queued message id this record accepted, so a late edit is not taken for a send. */
+  acceptedQueuedMessageIds: Set<string>;
+  /** Starting a queued message failed; it waits for the person's next send or queue change. */
+  queuedStartFailed: boolean;
   closed: boolean;
   listeners: Set<SessionEventListener>;
   eventQueue: Promise<void>;
@@ -152,13 +267,30 @@ interface ManagedSessionRecord {
     }
   >;
   extensionUiState: ExtensionUiState;
+  /** Load diagnostics reported before anyone subscribed; the first subscriber receives them. */
+  undeliveredLoadNotices: NotifyHostUiRequest[];
   bindingExtensions: boolean;
   sessionCommands: RuntimeCommandRecord[];
-  /** Path of the advisory lease file this record currently holds, if any. */
+  /** Context, cache and usage read from pi at the last turn boundary. */
+  usage: SessionUsageSnapshot | undefined;
+  /** Path of the lease file this record currently holds, if any. */
   leasePath: string | undefined;
   /** mtime (epoch ms) of the JSONL last reconciled into the served transcript. */
   transcriptDiskMtimeMs: number | undefined;
+  /** Custom message entries already sent as live transcript items. */
+  appendedCustomEntryIds: Set<string>;
+  /** A reload asked for while a turn or compaction ran; it runs once the session is idle. */
+  reloadPending: boolean;
+  /** The reload running now, and any queued behind it; reloads of one session never overlap. */
+  reloadInFlight: Promise<void> | undefined;
+  /** Extension commands (such as `/mcp login`) still running; a reload would end them. */
+  extensionCommandsRunning: number;
 }
+
+type NotifyHostUiRequest = Extract<
+  Extract<SessionDriverEvent, { type: "hostUiRequest" }>["request"],
+  { kind: "notify" }
+>;
 
 interface RegisteredCommandAdapter {
   readonly name: string;
@@ -186,17 +318,34 @@ interface SkillAdapter {
 }
 
 export class SessionSupervisor {
+  /**
+   * Sessions whose last stopped-run mark write failed: the catalog may be missing a Stop,
+   * so the guarded archive refuses them until a later write for the session succeeds.
+   */
+  private readonly failedStopMarkWrites = new Set<string>();
+  /** Each session's latest stopped-run mark write still in flight; the archive waits on it. */
+  private readonly stopMarkWrites = new Map<string, Promise<void>>();
   private readonly catalogs: SessionFileCatalogStorage;
   private readonly createAgentSessionRuntimeImpl: (
-    options?: CreateAgentSessionOptions,
+    options?: PiCreateAgentSessionOptions,
   ) => Promise<AgentSessionRuntime>;
-  private readonly modelRegistry: ModelRegistry | undefined;
-  private readonly modelCatalogOverlay: ModelCatalogOverlay | undefined;
+  private readonly agentDir: string | undefined;
+  private readonly builtinExtensions: readonly InlineExtension[];
+  private readonly piAddons: readonly InlineExtension[];
+  private readonly desktopExtensions: PiDesktopExtensionObserver | undefined;
+  private readonly extensionFlagValuesForSession: PiSdkDriverOptions["extensionFlagValuesForSession"];
+  private readonly onTurnCaptureBoundary: PiSdkDriverOptions["onTurnCaptureBoundary"];
+  private readonly turnCaptureTimeoutMs: number | undefined;
   private readonly records = new Map<string, ManagedSessionRecord>();
+  /** Latest plan limits a provider reported, shared by every session on that provider. */
+  private readonly planLimitsByProvider = new Map<string, SessionPlanLimits>();
   private readonly ensureRecordInFlight = new Map<string, Promise<ManagedSessionRecord>>();
+  /** Preserve invocation order so stale touches cannot undo a later rename or removal. */
+  private readonly workspaceMutationQueues = new Map<WorkspaceId, Promise<void>>();
   private readonly leaseIdentity: LeaseIdentity = currentLeaseIdentity();
   private readonly leaseTtlMs = DEFAULT_LEASE_TTL_MS;
   private readonly isPidAlive = defaultIsPidAlive;
+  private leaseHeartbeat: ReturnType<typeof setInterval> | undefined;
 
   constructor(options: PiSdkDriverOptions = {}) {
     this.catalogs =
@@ -205,19 +354,114 @@ export class SessionSupervisor {
         ? new JsonCatalogStore({ catalogFilePath: options.catalogFilePath })
         : new JsonCatalogStore());
     this.createAgentSessionRuntimeImpl =
-      options.createAgentSessionRuntimeImpl ??
-      ((createOptions) =>
-        createAgentSessionRuntimeWithNpmFallback({
-          ...createOptions,
-          resourceLoaderOptions: {
-            ...(createOptions as PiCreateAgentSessionOptions | undefined)?.resourceLoaderOptions,
-            ...(options.extensionFactories
-              ? { extensionFactories: [...options.extensionFactories] }
-              : {}),
+      options.createAgentSessionRuntimeImpl ?? createAgentSessionRuntimeWithNpmFallback;
+    this.builtinExtensions = gatedBuiltinExtensions(
+      options.builtinExtensions ?? [],
+      options.isBuiltinExtensionEnabled ?? (() => true),
+    );
+    this.piAddons = piAddonExtensions(options.openUrl ? { openUrl: options.openUrl } : {});
+    this.desktopExtensions = options.desktopExtensions;
+    this.extensionFlagValuesForSession = options.extensionFlagValuesForSession;
+    this.onTurnCaptureBoundary = options.onTurnCaptureBoundary;
+    this.turnCaptureTimeoutMs = options.turnCaptureTimeoutMs;
+    this.agentDir = options.agentDir;
+  }
+
+  /**
+   * Options every session creation shares.
+   *
+   * Deliberately no `modelRuntime`: letting `createAgentSessionServices` build
+   * one per session keeps it cwd-bound, so it holds exactly the extension
+   * providers registered for this workspace and cannot pick up another open
+   * workspace's endpoint or credentials for the same provider id.
+   */
+  private baseCreateOptions(
+    workspace: WorkspaceRef,
+    sessionManager: SessionManager,
+    extensionFlagValues: ExtensionFlagValues | undefined,
+  ): PiCreateAgentSessionOptions {
+    const createOptions: PiCreateAgentSessionOptions = {
+      cwd: workspace.path,
+      sessionManager,
+      ...(extensionFlagValues && Object.keys(extensionFlagValues).length > 0
+        ? { extensionFlagValues: new Map(Object.entries(extensionFlagValues)) }
+        : {}),
+      resourceLoaderOptions: {
+        extensionFactories: [
+          ...this.piAddons,
+          ...this.builtinExtensions,
+          {
+            name: "pi-gui-plan-limits",
+            hidden: true,
+            factory: createPlanLimitsExtension({
+              onPlanLimits: (limits) => this.planLimitsByProvider.set(limits.provider, limits),
+            }),
           },
-        }));
-    this.modelRegistry = options.modelRegistry;
-    this.modelCatalogOverlay = options.modelCatalogOverlay;
+          {
+            name: "pi-gui-transcript-identity",
+            hidden: true,
+            factory: createTranscriptIdentityExtension({
+              workspace,
+              onPersisted: (sessionRef, sourceMessageId) => {
+                const record = this.records.get(sessionKey(sessionRef));
+                if (!record) return;
+                this.queueDriverEvents(
+                  record,
+                  [
+                    {
+                      type: "assistantMessagePersisted",
+                      sessionRef,
+                      timestamp: nowIso(),
+                      sourceMessageId,
+                      ...(record.runningRunId ? { runId: record.runningRunId } : {}),
+                    },
+                  ],
+                  { persistSnapshot: false },
+                );
+              },
+            }),
+          },
+          ...(this.onTurnCaptureBoundary
+            ? [
+                {
+                  name: "pi-gui-turn-capture",
+                  hidden: true,
+                  factory: createTurnCaptureExtension({
+                    workspace,
+                    observer: this.onTurnCaptureBoundary,
+                    timeoutMs: this.turnCaptureTimeoutMs,
+                    getRunId: (sessionId) => {
+                      const record = this.records.get(
+                        sessionKey({ workspaceId: workspace.workspaceId, sessionId }),
+                      );
+                      return record
+                        ? (record.runningRunId ??= crypto.randomUUID())
+                        : crypto.randomUUID();
+                    },
+                    isCancelled: (sessionId) =>
+                      this.records.get(
+                        sessionKey({ workspaceId: workspace.workspaceId, sessionId }),
+                      )?.cancellationRequested ?? false,
+                    isInterrupted: (sessionId) =>
+                      this.records.get(
+                        sessionKey({ workspaceId: workspace.workspaceId, sessionId }),
+                      )?.closed ?? true,
+                  }),
+                },
+              ]
+            : []),
+        ],
+      },
+      ...(this.agentDir ? { agentDir: this.agentDir } : {}),
+    };
+    if (!this.desktopExtensions) return createOptions;
+    return {
+      ...createOptions,
+      resourceLoaderOptions: createDesktopExtensionBridge({
+        workspace,
+        observer: this.desktopExtensions,
+      }).mergeResourceLoaderOptions(createOptions.resourceLoaderOptions ?? {}),
+    };
   }
 
   listWorkspaces(): Promise<WorkspaceCatalogSnapshot> {
@@ -230,13 +474,20 @@ export class SessionSupervisor {
 
   async registerWorkspace(path: string, displayName?: string): Promise<WorkspaceRef> {
     const workspace = await createCanonicalWorkspaceRef(path, displayName);
-    await this.touchWorkspace(workspace);
+    await this.registerWorkspaceRef(workspace);
     return workspace;
   }
 
   async syncWorkspace(path: string, displayName?: string): Promise<SyncWorkspaceResult> {
-    const workspace = await this.registerWorkspace(path, displayName);
-    const infos = await SessionManager.list(path);
+    const workspace = await createCanonicalWorkspaceRef(path, displayName);
+    return this.runWorkspaceMutation(workspace.workspaceId, async () => {
+      await this.registerWorkspaceRefNow(workspace);
+      return this.syncWorkspaceNow(workspace);
+    });
+  }
+
+  private async syncWorkspaceNow(workspace: WorkspaceRef): Promise<SyncWorkspaceResult> {
+    const infos = await SessionManager.list(workspace.path);
     const existingSessions = (await this.catalogs.sessions.listSessions(workspace.workspaceId))
       .sessions;
     const existingByKey = new Map(
@@ -336,11 +587,10 @@ export class SessionSupervisor {
    * workspace is no longer tracked.
    */
   async reconcileWorkspace(workspaceId: WorkspaceId): Promise<SyncWorkspaceResult | undefined> {
-    const workspace = await this.catalogs.workspaces.getWorkspace(workspaceId);
-    if (!workspace) {
-      return undefined;
-    }
-    return this.syncWorkspace(workspace.path);
+    return this.runWorkspaceMutation(workspaceId, async () => {
+      const workspace = await this.touchWorkspaceNow(workspaceId);
+      return workspace ? this.syncWorkspaceNow(workspaceToRef(workspace)) : undefined;
+    });
   }
 
   /**
@@ -353,41 +603,45 @@ export class SessionSupervisor {
   }
 
   async renameWorkspace(workspaceId: WorkspaceId, displayName: string): Promise<void> {
-    const existing = await this.catalogs.workspaces.getWorkspace(workspaceId);
-    if (!existing) {
-      throw new Error(`Unknown workspace: ${workspaceId}`);
-    }
-
-    const nextWorkspace = await createCanonicalWorkspaceRef(
-      existing.path,
-      displayName.trim() || undefined,
-    );
-    await this.touchWorkspace(nextWorkspace);
-
-    for (const record of this.records.values()) {
-      if (record.workspace.workspaceId === workspaceId) {
-        record.workspace = nextWorkspace;
+    await this.runWorkspaceMutation(workspaceId, async () => {
+      const existing = await this.catalogs.workspaces.getWorkspace(workspaceId);
+      if (!existing) {
+        throw new Error(`Unknown workspace: ${workspaceId}`);
       }
-    }
+
+      const nextWorkspace = await createCanonicalWorkspaceRef(
+        existing.path,
+        displayName.trim() || undefined,
+      );
+      await this.registerWorkspaceRefNow(nextWorkspace);
+
+      for (const record of this.records.values()) {
+        if (record.workspace.workspaceId === workspaceId) {
+          record.workspace = nextWorkspace;
+        }
+      }
+    });
   }
 
   async removeWorkspace(workspaceId: WorkspaceId): Promise<void> {
-    const sessions = (await this.catalogs.sessions.listSessions(workspaceId)).sessions;
-    await this.catalogs.workspaces.deleteWorkspace(workspaceId);
+    await this.runWorkspaceMutation(workspaceId, async () => {
+      const sessions = (await this.catalogs.sessions.listSessions(workspaceId)).sessions;
+      await this.catalogs.workspaces.deleteWorkspace(workspaceId);
 
-    for (const session of sessions) {
-      const key = sessionKey(session.sessionRef);
-      const record = this.records.get(key);
-      if (!record) {
-        continue;
+      for (const session of sessions) {
+        const key = sessionKey(session.sessionRef);
+        const record = this.records.get(key);
+        if (!record) {
+          continue;
+        }
+
+        record.unsubscribeAgent?.();
+        record.unsubscribeAgent = undefined;
+        record.listeners.clear();
+        await this.disposeRecordRuntimeSafely(record);
+        this.records.delete(key);
       }
-
-      record.unsubscribeAgent?.();
-      record.unsubscribeAgent = undefined;
-      record.listeners.clear();
-      await this.disposeRecordRuntimeSafely(record);
-      this.records.delete(key);
-    }
+    });
   }
 
   async getTranscript(sessionRef: SessionRef): Promise<SessionTranscriptItem[]> {
@@ -405,7 +659,7 @@ export class SessionSupervisor {
         record.transcriptDiskMtimeMs = diskMtimeMs;
         return this.readTranscriptFromDisk(sessionRef);
       }
-      return transcriptFromMessages(record.session.messages ?? [], record.updatedAt);
+      return transcriptFromSession(record.session.sessionManager, record.updatedAt);
     }
     return this.readTranscriptFromDisk(sessionRef);
   }
@@ -423,10 +677,7 @@ export class SessionSupervisor {
     }
 
     const sessionManager = SessionManager.open(sessionFile);
-    return transcriptFromMessages(
-      sessionManager.buildSessionContext().messages,
-      sessionEntry?.updatedAt,
-    );
+    return transcriptFromSession(sessionManager, sessionEntry?.updatedAt);
   }
 
   private async resolveSessionFilePath(
@@ -491,24 +742,29 @@ export class SessionSupervisor {
     workspace: WorkspaceRef,
     options?: CreateSessionOptions,
   ): Promise<SessionSnapshot> {
-    await this.touchWorkspace(workspace);
+    await this.registerWorkspaceRef(workspace);
 
-    const initialModel = options?.initialModel
-      ? this.resolveModel(options.initialModel.provider, options.initialModel.modelId)
-      : undefined;
-    const createOptions: CreateAgentSessionOptions = {
-      cwd: workspace.path,
-      sessionManager: SessionManager.create(workspace.path),
-      ...(this.modelRegistry ? { modelRegistry: this.modelRegistry } : {}),
+    const initialModel = options?.initialModel;
+    const createOptions: PiCreateAgentSessionOptions = {
+      ...this.baseCreateOptions(
+        workspace,
+        SessionManager.create(workspace.path),
+        options?.extensionFlagValues,
+      ),
+      ...(initialModel
+        ? {
+            resolveInitialModel: (modelRuntime: ModelRuntime) =>
+              requireModel(modelRuntime, initialModel.provider, initialModel.modelId),
+          }
+        : {}),
+      ...(options?.initialThinkingLevel
+        ? {
+            thinkingLevel: options.initialThinkingLevel as NonNullable<
+              CreateAgentSessionOptions["thinkingLevel"]
+            >,
+          }
+        : {}),
     };
-    if (initialModel) {
-      createOptions.model = initialModel;
-    }
-    if (options?.initialThinkingLevel) {
-      createOptions.thinkingLevel = options.initialThinkingLevel as NonNullable<
-        CreateAgentSessionOptions["thinkingLevel"]
-      >;
-    }
 
     const runtime = await this.createAgentSessionRuntimeImpl(createOptions);
     const session = runtime.session;
@@ -519,7 +775,7 @@ export class SessionSupervisor {
       options?.title ?? deriveWorkspaceTitle(workspace),
     );
     session.sessionManager.appendSessionInfo(record.title);
-    forcePersistSession(session.sessionManager);
+    forcePersistPiSession(session.sessionManager);
     record.config = deriveSessionConfig(session.sessionManager);
     const sessionFile = record.sessionFile ?? session.sessionManager.getSessionFile();
     if (sessionFile) {
@@ -528,7 +784,8 @@ export class SessionSupervisor {
     }
 
     this.records.set(sessionKey(record.ref), record);
-    await this.bindSessionRuntime(record);
+    await this.bindSessionRuntimeOrDispose(record);
+    this.reportLoadDiagnostics(record, runtime);
     await this.persistSnapshot(record);
     const snapshot = buildSnapshot(record);
     await this.emit(record, {
@@ -592,7 +849,7 @@ export class SessionSupervisor {
     }
 
     const targetWorkspace = options.targetWorkspace;
-    await this.touchWorkspace(targetWorkspace);
+    await this.registerWorkspaceRef(targetWorkspace);
     const sameWorkspace = resolve(targetWorkspace.path) === resolve(sourceRecord.workspace.path);
 
     // Build a branched SessionManager containing only the history up to the fork point.
@@ -625,31 +882,34 @@ export class SessionSupervisor {
       branchedManager = forked;
     }
 
-    const createOptions: CreateAgentSessionOptions = {
-      cwd: targetWorkspace.path,
-      sessionManager: branchedManager,
-      ...(this.modelRegistry ? { modelRegistry: this.modelRegistry } : {}),
-    };
     const forkConfig = deriveSessionConfig(branchedManager);
-    if (forkConfig?.provider && forkConfig?.modelId) {
-      try {
-        createOptions.model = this.resolveModel(forkConfig.provider, forkConfig.modelId);
-      } catch {
-        // Forked model is no longer available; fall back to the runtime default.
-      }
-    }
-    if (forkConfig?.thinkingLevel) {
-      createOptions.thinkingLevel = forkConfig.thinkingLevel as NonNullable<
-        CreateAgentSessionOptions["thinkingLevel"]
-      >;
-    }
+    const forkProvider = forkConfig?.provider;
+    const forkModelId = forkConfig?.modelId;
+    const createOptions: PiCreateAgentSessionOptions = {
+      ...this.baseCreateOptions(targetWorkspace, branchedManager, options.extensionFlagValues),
+      ...(forkProvider && forkModelId
+        ? {
+            // A model the source session used may not exist in the target
+            // workspace; fall back to the runtime default rather than failing.
+            resolveInitialModel: (modelRuntime: ModelRuntime) =>
+              modelRuntime.getModel(forkProvider, forkModelId),
+          }
+        : {}),
+      ...(forkConfig?.thinkingLevel
+        ? {
+            thinkingLevel: forkConfig.thinkingLevel as NonNullable<
+              CreateAgentSessionOptions["thinkingLevel"]
+            >,
+          }
+        : {}),
+    };
 
     const runtime = await this.createAgentSessionRuntimeImpl(createOptions);
     const session = runtime.session;
 
     const title = options.title ?? sourceRecord.title;
     const record = this.createRecord(targetWorkspace, runtime, title);
-    forcePersistSession(session.sessionManager);
+    forcePersistPiSession(session.sessionManager);
     record.config = deriveSessionConfig(session.sessionManager);
     const sessionFile = record.sessionFile ?? session.sessionManager.getSessionFile();
     if (sessionFile) {
@@ -658,7 +918,8 @@ export class SessionSupervisor {
     }
 
     this.records.set(sessionKey(record.ref), record);
-    await this.bindSessionRuntime(record);
+    await this.bindSessionRuntimeOrDispose(record);
+    this.reportLoadDiagnostics(record, runtime);
     await this.persistSnapshot(record);
     const snapshot = buildSnapshot(record);
     await this.emit(record, {
@@ -690,7 +951,11 @@ export class SessionSupervisor {
     }
 
     const branch = sourceManager.getBranch();
-    const selectedEntry = resolveForkSourceEntry(branch, sourceSession.messages ?? [], options);
+    const selectedEntry = resolveForkSourceEntry(
+      branch,
+      displayMessagesFromSession(sourceManager),
+      options,
+    );
     if (!selectedEntry) {
       const selector =
         options.sourceMessageId !== undefined
@@ -706,7 +971,7 @@ export class SessionSupervisor {
 
   async openSession(sessionRef: SessionRef): Promise<SessionSnapshot> {
     const record = await this.ensureRecord(sessionRef);
-    await this.touchWorkspace(record.workspace);
+    await this.touchWorkspace(record.workspace.workspaceId);
     const snapshot = buildSnapshot(record);
     await this.emit(record, {
       type: "sessionOpened",
@@ -721,35 +986,153 @@ export class SessionSupervisor {
     await this.updateArchivedState(sessionRef, nowIso());
   }
 
+  /**
+   * Archives only a session with nothing in flight: no run, queue, pending start,
+   * or open host dialog. It never stops or drains work. The caller decides whether
+   * the session's work is finished; this guard only makes the write atomic.
+   */
+  async archiveSessionIfIdle(
+    sessionRef: SessionRef,
+    expect: { readonly lastRunOutcome?: SessionRunOutcome } = {},
+  ): Promise<void> {
+    const record = await this.ensureRecord(sessionRef);
+    // Every Stop mark write on its way, including one queued while waiting, must land (or
+    // fail) before the checks below; nothing awaits between the last one and the checks.
+    for (let write; (write = this.stopMarkWrites.get(sessionKey(record.ref)));) await write;
+    const session = this.requireSession(record);
+    if (
+      isRecordBusy(record) ||
+      record.runAwaitingSettle ||
+      record.status !== "idle" ||
+      record.queuedMessages.length > 0 ||
+      record.queuedStartScheduled ||
+      record.sendsSettling > 0 ||
+      record.queueStepsPending > 0 ||
+      session.pendingMessageCount > 0 ||
+      record.startingQueuedMessage ||
+      record.pendingHostUiRequests.size > 0
+    ) {
+      throw new Error(
+        "The thread is running, waiting, or has queued messages; it was not archived.",
+      );
+    }
+    const changed = new Error(
+      "The thread's last run changed since it was checked; it was not archived.",
+    );
+    // The caller judged the work from facts it saw earlier; refuse if they changed since, or
+    // if a Stop may be missing from the catalog because saving it failed.
+    if (
+      (expect.lastRunOutcome !== undefined &&
+        lastRunOutcome(session.messages) !== expect.lastRunOutcome) ||
+      this.failedStopMarkWrites.has(sessionKey(record.ref))
+    ) {
+      throw changed;
+    }
+    // Set before the first await, so a new prompt cannot slip between the busy check and the
+    // write (a send in the meantime revives the thread). The catalog reads the stopped-run
+    // mark and writes archivedAt in one serialized step: a completed reply a Stop marked is
+    // refused, and no other copy of the mark decides.
+    const archivedAt = nowIso();
+    record.archivedAt = archivedAt;
+    const archived = await this.catalogs.sessions
+      .archiveSessionUnlessStopped(
+        record.ref,
+        archivedAt,
+        expect.lastRunOutcome === "completed"
+          ? newestReplyEntryId(session.sessionManager.getBranch())
+          : undefined,
+      )
+      .catch(() => false);
+    if (!archived && record.archivedAt === archivedAt) record.archivedAt = undefined;
+    await this.persistSnapshot(record);
+    if (!archived) throw changed;
+    await this.emit(record, sessionUpdatedEvent(record));
+  }
+
   async unarchiveSession(sessionRef: SessionRef): Promise<void> {
     await this.updateArchivedState(sessionRef, undefined);
   }
 
   async sendUserMessage(sessionRef: SessionRef, input: SessionMessageInput): Promise<void> {
     const record = await this.ensureRecord(sessionRef);
+    // Counted until the send marks the session busy, so an idle-only archive cannot
+    // slip in while it waits for reloads to settle.
+    record.sendsSettling += 1;
+    let sending: Promise<void>;
+    try {
+      await this.settleReloadsBeforeSend(record);
+      record.queuedStartFailed = false;
+      sending = this.sendReadyMessage(record, { ...input, revivesArchived: true });
+    } finally {
+      record.sendsSettling -= 1;
+    }
+    return sending;
+  }
+
+  /** Synchronous until the session counts as busy (promptStarting, or a command running). */
+  private async sendReadyMessage(record: ManagedSessionRecord, input: SendInput): Promise<void> {
     const session = this.requireSession(record);
     const isExtensionCommand = this.isExtensionCommand(session, input.text);
+    if (input.extensionCommandOnly && !isExtensionCommand) {
+      throw new Error(`${input.text.trim().split(/\s/, 1)[0]} is not an extension command`);
+    }
     if (session.isStreaming && !isExtensionCommand && !input.deliverAs) {
       throw new Error(
         "Session is already streaming. Specify deliverAs ('steer' or 'followUp') to queue the message.",
       );
     }
 
+    // A command can wait on the person (a sign-in dialog), so a reload waits for it. Counted
+    // from here so a pending reload cannot start during the awaits before pi runs it.
+    if (isExtensionCommand) record.extensionCommandsRunning += 1;
+    try {
+      await this.sendCheckedMessage(record, session, input, isExtensionCommand);
+    } finally {
+      if (isExtensionCommand) {
+        record.extensionCommandsRunning -= 1;
+        this.whenIdle(record);
+      }
+    }
+  }
+
+  private async sendCheckedMessage(
+    record: ManagedSessionRecord,
+    session: AgentSession,
+    input: SendInput,
+    isExtensionCommand: boolean,
+  ): Promise<void> {
     const isQueuedMessage = session.isStreaming && !isExtensionCommand && Boolean(input.deliverAs);
     const runId = isQueuedMessage || isExtensionCommand ? undefined : crypto.randomUUID();
+    if (!isQueuedMessage && !isExtensionCommand) {
+      record.cancellationRequested = false;
+      record.abortOnRunStart = false;
+      // Stop can arrive from here on, before Pi has a run to abort.
+      record.promptStarting = true;
+    }
     record.runningRunId = runId ?? record.runningRunId;
     record.status = isQueuedMessage || isExtensionCommand ? record.status : "running";
     record.updatedAt = nowIso();
+    // A prompt sent to a thread brings it back from the archive, as the app already does
+    // before a send. This also undoes an agent archive that landed while the caller was
+    // still preparing the send. A queued message starting does not: the user may have
+    // archived the thread while it ran.
+    if (input.revivesArchived && !isExtensionCommand) record.archivedAt = undefined;
     record.config = deriveSessionConfig(session.sessionManager);
-    record.preview = truncate(input.text);
-    if (isQueuedMessage) {
-      record.queuedMessages = [
-        ...record.queuedMessages,
-        queuedMessageFromInput(input, record.updatedAt),
-      ];
+    // A card button's command is not something the user said, so it leaves the preview.
+    if (!input.extensionCommandOnly) record.preview = truncate(input.text);
+    try {
+      await this.persistSnapshot(record);
+      await this.emit(record, sessionUpdatedEvent(record));
+    } catch (error) {
+      record.promptStarting = false;
+      throw error;
     }
-    await this.persistSnapshot(record);
-    await this.emit(record, sessionUpdatedEvent(record));
+
+    // An extension reload during the awaits above can unregister the command, and pi would
+    // then send the text to the model. Refuse outside the try so the thread is left alone.
+    if (input.extensionCommandOnly && !this.isExtensionCommand(session, input.text)) {
+      throw new Error(`${input.text.trim().split(/\s/, 1)[0]} is no longer an extension command`);
+    }
 
     try {
       const images = input.attachments?.flatMap(
@@ -771,30 +1154,82 @@ export class SessionSupervisor {
         // steer/follow-up now would attach to nothing and be silently dropped,
         // so re-check the live streaming state and surface a retryable error
         // instead. The catch below rolls back the optimistic queued entry.
-        if (!session.isStreaming) {
-          throw new Error(
+        const finished = () =>
+          new Error(
             "Session finished streaming before the queued message could be delivered. Retry to send it as a new turn.",
           );
+        if (!session.isStreaming) throw finished();
+        // Added to pi's queue as it is, in a queue step so it can't interleave with a change.
+        const entry = queuedMessageFromInput(input, record.updatedAt);
+        let queued = false;
+        await this.queueStep(record, async (current) => {
+          if (!current.isStreaming) throw finished();
+          record.queuedMessages = [...record.queuedMessages, entry];
+          try {
+            await this.queuePrompt(current, promptText, input.deliverAs!, images);
+          } catch (error) {
+            record.queuedMessages = record.queuedMessages.filter((message) => message !== entry);
+            throw error;
+          }
+          queued = true;
+        });
+        // The step is skipped when the session closed while it waited.
+        if (!queued) throw finished();
+        record.updatedAt = nowIso();
+        // The message is queued now, so a failure to save or announce it is not a failed send.
+        try {
+          await this.persistSnapshot(record);
+          await this.emit(record, sessionUpdatedEvent(record));
+        } catch (error) {
+          console.warn(
+            `[pi-sdk-driver] could not save a queued message for ${sessionKey(record.ref)}:`,
+            error,
+          );
         }
-        await this.queuePrompt(session, promptText, input.deliverAs!, images);
-      } else {
+      } else if (isExtensionCommand) {
         await session.prompt(promptText, {
           ...(images && images.length > 0 ? { images } : {}),
           source: "interactive",
         });
+      } else {
+        try {
+          await session.prompt(promptText, {
+            ...(images && images.length > 0 ? { images } : {}),
+            source: "interactive",
+          });
+        } finally {
+          record.promptStarting = false;
+          if (record.abortOnRunStart) {
+            // Pi never started a run for this prompt, so nothing is left to stop.
+            record.abortOnRunStart = false;
+            record.cancellationRequested = false;
+          }
+          // pi's agent_settled arrives inside prompt(), while the send still counted as busy.
+          this.whenIdle(record);
+        }
       }
 
       if (isExtensionCommand) {
         await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
       }
     } catch (error) {
-      if (isQueuedMessage) {
-        record.queuedMessages = record.queuedMessages.slice(0, -1);
-      }
+      // A card button's command failing says nothing about the thread, which may be mid-run:
+      // leave its state alone and let the app report the failure.
+      if (input.extensionCommandOnly) throw error;
       if (!isQueuedMessage) {
         record.runningRunId = undefined;
       }
-      record.status = isQueuedMessage ? "running" : isExtensionCommand ? "idle" : "failed";
+      if (!isQueuedMessage && !isExtensionCommand) {
+        record.promptStarting = false;
+        // A prompt that failed before a run started has no turn end to run the reload.
+        this.whenIdle(record);
+      }
+      if (isQueuedMessage) {
+        // The run may have settled while the message waited to be queued.
+        if (record.session?.isStreaming || isRecordBusy(record)) record.status = "running";
+      } else {
+        record.status = isExtensionCommand ? "idle" : "failed";
+      }
       record.updatedAt = nowIso();
       record.preview = error instanceof Error ? error.message : String(error);
       await this.persistSnapshot(record);
@@ -810,16 +1245,104 @@ export class SessionSupervisor {
     }
   }
 
+  /**
+   * A reload swaps the session's extensions and tools, so a message goes to the reloaded ones.
+   * It waits for reloads in flight (looping, as one can queue behind another) and, when a turn
+   * just ended with a reload pending that has not started yet (its run waits for the event
+   * queue), starts that reload now rather than letting a new turn slip in with the old tools.
+   */
+  private async settleReloadsBeforeSend(record: ManagedSessionRecord): Promise<void> {
+    for (;;) {
+      if (record.reloadInFlight) {
+        await record.reloadInFlight.catch(() => undefined);
+      } else if (record.reloadPending && !record.closed && !isRecordBusy(record)) {
+        await this.runReload(record).catch((error: unknown) => {
+          console.warn(
+            `[pi-sdk-driver] pending reload failed for ${sessionKey(record.ref)}:`,
+            error,
+          );
+        });
+      } else {
+        return;
+      }
+    }
+  }
+
   async replaceQueuedMessages(
     sessionRef: SessionRef,
     messages: readonly SessionQueuedMessage[],
   ): Promise<void> {
     const record = await this.ensureRecord(sessionRef);
-    const session = this.requireSession(record);
-    session.clearQueue();
+    this.requireSession(record);
+    await this.changeQueue(record, (session) => {
+      // The app's list can still hold messages pi has delivered; they must not go back to pi.
+      forgetDeliveredQueuedMessages(record, session);
+      record.queuedMessages = messages
+        .filter((message) => !record.startedQueuedMessageIds.has(message.id))
+        .map((message) => cloneQueuedMessage(message));
+      record.queuedStartFailed = false;
+      // A newly queued message is a send, so it brings the thread back from the archive as a
+      // direct send does. This undoes an agent archive that landed while the app was still
+      // preparing the queue change. Editing, removing, or a late copy of a message accepted
+      // before (Stop clears the queue) does not.
+      let accepted = false;
+      for (const message of record.queuedMessages) {
+        if (record.acceptedQueuedMessageIds.has(message.id)) continue;
+        record.acceptedQueuedMessageIds.add(message.id);
+        accepted = true;
+      }
+      if (accepted) record.archivedAt = undefined;
+    });
 
-    record.queuedMessages = messages.map((message) => cloneQueuedMessage(message));
-    for (const message of record.queuedMessages) {
+    record.updatedAt = nowIso();
+    await this.persistSnapshot(record);
+    await this.emit(record, sessionUpdatedEvent(record));
+    // The app queues while it believes a turn is running, but pi may have settled already.
+    this.startQueuedMessageWhenIdle(record);
+  }
+
+  /**
+   * Every change to the queue is one step, run one at a time: `update` changes queuedMessages
+   * while pi's queue still matches the list as the last step left it, then pi's queue is rebuilt
+   * from the new list. An older rebuild can then never add back what a newer list dropped.
+   */
+  private changeQueue(
+    record: ManagedSessionRecord,
+    update: (session: AgentSession) => boolean | void = () => undefined,
+  ): Promise<void> {
+    return this.queueStep(record, async (session) => {
+      // An update that changed nothing returns false, and pi's queue is left as it is.
+      if (update(session) === false) return;
+      session.clearQueue();
+      await this.queueWithPi(session, record.queuedMessages);
+    });
+  }
+
+  /** Runs `step` after every earlier queue step (see changeQueue). */
+  private queueStep(
+    record: ManagedSessionRecord,
+    step: (session: AgentSession) => Promise<void>,
+  ): Promise<void> {
+    record.queueStepsPending += 1;
+    const run = record.piQueueSync
+      .catch(() => undefined)
+      .then(async () => {
+        const session = record.session;
+        if (!session || record.closed) return;
+        await step(session);
+      })
+      .finally(() => {
+        record.queueStepsPending -= 1;
+      });
+    record.piQueueSync = run;
+    return run;
+  }
+
+  private async queueWithPi(
+    session: AgentSession,
+    messages: readonly SessionQueuedMessage[],
+  ): Promise<void> {
+    for (const message of messages) {
       const images = message.attachments?.flatMap(
         (attachment: NonNullable<SessionQueuedMessage["attachments"]>[number]) =>
           attachment.kind === "image"
@@ -835,10 +1358,88 @@ export class SessionSupervisor {
       const promptText = injectFileAttachmentPreamble(message.text, message.attachments);
       await this.queuePrompt(session, promptText, message.mode, images);
     }
+  }
 
-    record.updatedAt = nowIso();
-    await this.persistSnapshot(record);
-    await this.emit(record, sessionUpdatedEvent(record));
+  /**
+   * pi reads its queue only during a turn and empties it before the turn settles, so a message
+   * queued after that (the app still showed the turn running) waits for a turn nobody starts.
+   * Once the session is idle and its events are delivered, the first queued message starts the
+   * next turn and the rest stay queued behind it. A start that fails puts the message back and
+   * waits for the person's next send or queue change, rather than retrying on its own.
+   */
+  private startQueuedMessageWhenIdle(record: ManagedSessionRecord): void {
+    if (record.queuedMessages.length === 0) return;
+    if (record.queuedStartScheduled) {
+      record.queuedStartRecheck = true;
+      return;
+    }
+    // Held until the started turn ends, so idle points inside it don't start another.
+    record.queuedStartScheduled = true;
+    record.queuedStartRecheck = false;
+    let started = false;
+    record.eventQueue
+      .then(async () => {
+        await this.settleReloadsBeforeSend(record);
+        let first: SessionQueuedMessage | undefined;
+        let sent: Promise<void> | undefined;
+        await this.changeQueue(record, (session) => {
+          if (record.queuedStartFailed || isRecordBusy(record)) return false;
+          if (record.reloadPending || record.reloadInFlight) {
+            record.queuedStartRecheck = true;
+            return false;
+          }
+          const pending = forgetDeliveredQueuedMessages(record, session);
+          // pi delivers steering before follow-ups, so a steer goes first.
+          first = pending.find((message) => message.mode === "steer") ?? pending[0];
+          if (!first) return false;
+          const starting = first;
+          record.queuedMessages = pending.filter((message) => message !== starting);
+          // Shown in the transcript when pi starts it (see takeStartingQueuedMessage).
+          record.startingQueuedMessage = starting;
+          record.startedQueuedMessageIds.add(starting.id);
+          started = true;
+          // pi's queue is cleared before the prompt reads it. sendReadyMessage marks the session
+          // busy before its first await, so nothing else starts a turn in between.
+          session.clearQueue();
+          sent = this.sendReadyMessage(record, {
+            text: starting.text,
+            ...(starting.attachments ? { attachments: starting.attachments } : {}),
+          });
+          sent.catch(() => undefined);
+        });
+        if (!first || !sent) return;
+        const starting = first;
+        try {
+          await sent;
+        } catch (error) {
+          const neverStarted = record.startingQueuedMessage === starting;
+          if (neverStarted && !record.closed) {
+            // pi never took it: back to the front, and no more starts until the person acts.
+            await this.changeQueue(record, () => {
+              record.startedQueuedMessageIds.delete(starting.id);
+              record.queuedStartFailed = true;
+              record.queuedMessages = [starting, ...record.queuedMessages];
+            });
+            record.updatedAt = nowIso();
+            await this.persistSnapshot(record);
+            await this.emit(record, sessionUpdatedEvent(record));
+          }
+          throw error;
+        } finally {
+          if (record.startingQueuedMessage === starting) record.startingQueuedMessage = undefined;
+        }
+      })
+      .catch((error: unknown) => {
+        console.warn(
+          `[pi-sdk-driver] starting a queued message failed for ${sessionKey(record.ref)}:`,
+          error,
+        );
+      })
+      .finally(() => {
+        record.queuedStartScheduled = false;
+        // A message queued as the started turn ended is now the next one's.
+        if (started || record.queuedStartRecheck) this.startQueuedMessageWhenIdle(record);
+      });
   }
 
   async cancelCurrentRun(sessionRef: SessionRef): Promise<void> {
@@ -847,6 +1448,11 @@ export class SessionSupervisor {
       return;
     }
 
+    record.cancellationRequested = true;
+    if (record.runAwaitingSettle) record.stopBeforeSettle = true;
+    if (record.promptStarting && !record.session.isStreaming) {
+      record.abortOnRunStart = true;
+    }
     try {
       await record.session.abort();
     } catch (error) {
@@ -861,10 +1467,15 @@ export class SessionSupervisor {
     // the SDK's own "clear the queue when the user aborts" convention.
     record.session?.clearQueue();
     record.queuedMessages = [];
+    // Again after queue changes already on their way, so none of them refills it.
+    this.changeQueue(record, () => {
+      record.queuedMessages = [];
+    }).catch(() => undefined);
     record.runningRunId = undefined;
     record.status = "idle";
     await this.persistSnapshot(record);
     await this.emit(record, sessionUpdatedEvent(record));
+    this.whenIdle(record);
   }
 
   async setSessionModel(sessionRef: SessionRef, selection: SessionModelSelection): Promise<void> {
@@ -874,8 +1485,16 @@ export class SessionSupervisor {
       throw new Error(`Session ${sessionKey(record.ref)} is not active.`);
     }
 
-    const model = this.resolveModel(selection.provider, selection.modelId);
-    const auth = await session.modelRegistry.getApiKeyAndHeaders(model);
+    // The session's own runtime, not a shared one: it holds this workspace's
+    // extension providers, so the endpoint and credentials resolved here are the
+    // ones this workspace registered even if another workspace claims the id.
+    const model = await requireSessionModel(
+      session.modelRuntime,
+      selection.provider,
+      selection.modelId,
+    );
+    const registry = new ModelRegistry(session.modelRuntime);
+    const auth = await registry.getApiKeyAndHeaders(model);
     if (!auth.ok) {
       throw new Error(auth.error);
     }
@@ -889,8 +1508,9 @@ export class SessionSupervisor {
     session.sessionManager.appendModelChange(model.provider, model.id);
     this.applySessionThinkingLevel(session, previousThinkingLevel);
     await this.emitModelSelection(session, model, previousModel);
-    forcePersistSession(session.sessionManager);
+    forcePersistPiSession(session.sessionManager);
     record.config = deriveSessionConfig(session.sessionManager);
+    this.refreshUsage(record);
     await this.persistSnapshot(record);
     await this.emit(record, sessionUpdatedEvent(record));
   }
@@ -899,7 +1519,7 @@ export class SessionSupervisor {
     const record = await this.ensureRecord(sessionRef);
     const session = this.requireSession(record);
     this.applySessionThinkingLevel(session, thinkingLevel);
-    forcePersistSession(session.sessionManager);
+    forcePersistPiSession(session.sessionManager);
     record.config = deriveSessionConfig(session.sessionManager);
     await this.persistSnapshot(record);
     await this.emit(record, sessionUpdatedEvent(record));
@@ -914,7 +1534,7 @@ export class SessionSupervisor {
 
     const sessionManager = this.getWritableSessionManager(record);
     sessionManager.appendSessionInfo(nextTitle);
-    forcePersistSession(sessionManager);
+    forcePersistPiSession(sessionManager);
     record.title = nextTitle;
     await this.persistSnapshot(record);
     await this.emit(record, sessionUpdatedEvent(record));
@@ -931,24 +1551,81 @@ export class SessionSupervisor {
     record.status = "idle";
     record.config = deriveSessionConfig(record.session.sessionManager);
     record.preview = extractPreview(record.session.messages) ?? record.preview;
+    this.refreshUsage(record);
     await this.persistSnapshot(record);
     await this.emit(record, sessionUpdatedEvent(record));
+    this.whenIdle(record);
+  }
+
+  /**
+   * Reloads now when the session is idle. A reload tears down extensions (and their MCP
+   * connections and tools), so, like pi's own /reload, it never interrupts a running turn or a
+   * compaction: the reload waits and runs when that ends.
+   */
+  async reloadSessionWhenIdle(sessionRef: SessionRef): Promise<"reloaded" | "deferred"> {
+    const record = await this.ensureRecord(sessionRef);
+    if (isRecordBusy(record)) {
+      record.reloadPending = true;
+      return "deferred";
+    }
+    await this.runReload(record);
+    return "reloaded";
+  }
+
+  /** The session may have just gone idle: run what waits for that. */
+  private whenIdle(record: ManagedSessionRecord): void {
+    this.runPendingReload(record);
+    this.startQueuedMessageWhenIdle(record);
+  }
+
+  /** Runs a deferred reload once the events of the turn that held it are delivered. */
+  private runPendingReload(record: ManagedSessionRecord): void {
+    if (!record.reloadPending) return;
+    record.eventQueue
+      .then(async () => {
+        if (!record.reloadPending || record.closed || isRecordBusy(record)) return;
+        await this.runReload(record);
+      })
+      .catch((error: unknown) => {
+        console.warn(
+          `[pi-sdk-driver] deferred reload failed for ${sessionKey(record.ref)}:`,
+          error,
+        );
+      });
   }
 
   async reloadSession(sessionRef: SessionRef): Promise<void> {
     const record = await this.ensureRecord(sessionRef);
-    const session = this.requireSession(record);
+    this.requireSession(record);
+    await this.runReload(record);
+  }
 
-    this.resetExtensionUi(record);
-    await session.reload();
-    await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
+  /**
+   * Every reload of a session goes through here, so they run one at a time. The pending flag is
+   * cleared before anything awaits, so a deferred reload asked for twice runs once.
+   */
+  private runReload(record: ManagedSessionRecord): Promise<void> {
+    record.reloadPending = false;
+    const previous = record.reloadInFlight ?? Promise.resolve();
+    const reload = previous
+      .catch(() => undefined)
+      .then(async () => {
+        this.resetExtensionUi(record);
+        await this.requireSession(record).reload();
+        await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
+      })
+      .finally(() => {
+        if (record.reloadInFlight === reload) record.reloadInFlight = undefined;
+      });
+    record.reloadInFlight = reload;
+    return reload;
   }
 
   async getSessionTree(sessionRef: SessionRef): Promise<SessionTreeSnapshot> {
     const record = await this.ensureRecord(sessionRef);
     const session = this.requireSession(record);
     return {
-      roots: session.sessionManager.getTree().map((node) => toSessionTreeNodeSnapshot(node)),
+      nodes: toSessionTreeNodeSnapshots(session.sessionManager.getTree()),
       leafId: session.sessionManager.getLeafId(),
     };
   }
@@ -988,6 +1665,11 @@ export class SessionSupervisor {
     record.listeners.add(listener);
     void Promise.resolve(listener(sessionUpdatedEvent(record))).catch(() => {});
     this.replayExtensionUiState(record, listener);
+    for (const request of record.undeliveredLoadNotices.splice(0)) {
+      void Promise.resolve(
+        listener({ type: "hostUiRequest", sessionRef: record.ref, timestamp: nowIso(), request }),
+      ).catch(() => {});
+    }
 
     return () => {
       for (const currentRecord of this.records.values()) {
@@ -1063,7 +1745,7 @@ export class SessionSupervisor {
     if (!workspace) {
       throw new Error(`Workspace ${sessionEntry.workspaceId} is not in the catalog.`);
     }
-    await this.touchWorkspace(workspaceToRef(workspace));
+    await this.touchWorkspace(workspace.workspaceId);
 
     const sessionFile =
       existing?.sessionFile ??
@@ -1073,29 +1755,24 @@ export class SessionSupervisor {
       throw new Error(`Session ${key} cannot be reopened because no session file is tracked.`);
     }
 
-    // Advisory single-writer check: if another live writer already holds this
-    // file, refuse to bind so the app can warn instead of blind-forking the
-    // conversation. Absent/dead/own leases never block (fully advisory).
-    await this.assertSessionNotForeignLeased(sessionFile);
+    // Claim the lease before opening a writable runtime. A live foreign holder
+    // or a lease we cannot write both refuse the reopen, so two pi-gui
+    // processes never write the same file.
+    const leasePath = await this.claimSessionLease(sessionFile);
 
-    const sessionManager = SessionManager.open(sessionFile);
-    const createOptions: CreateAgentSessionOptions = {
-      cwd: workspace.path,
-      sessionManager,
-      ...(this.modelRegistry ? { modelRegistry: this.modelRegistry } : {}),
-    };
-    // The runtime restores a transcript's model through its own registry, which
-    // cannot see catalog-only models. Resolve it here so reopening a thread keeps
-    // the model it was written with instead of silently falling back; the
-    // configured-auth guard mirrors the runtime's own restore rule.
-    const restoredConfig = deriveSessionConfig(sessionManager);
-    if (restoredConfig?.provider && restoredConfig.modelId) {
-      const restoredModel = this.findModel(restoredConfig.provider, restoredConfig.modelId);
-      if (restoredModel && this.modelRegistry?.hasConfiguredAuth(restoredModel)) {
-        createOptions.model = restoredModel;
-      }
+    let runtime: AgentSessionRuntime;
+    try {
+      runtime = await this.createAgentSessionRuntimeImpl(
+        this.baseCreateOptions(
+          workspace,
+          SessionManager.open(sessionFile),
+          this.extensionFlagValuesForSession?.(sessionRef),
+        ),
+      );
+    } catch (error) {
+      await this.releaseLeasePath(leasePath);
+      throw error;
     }
-    const runtime = await this.createAgentSessionRuntimeImpl(createOptions);
     const session = runtime.session;
 
     const record =
@@ -1107,12 +1784,16 @@ export class SessionSupervisor {
     record.status = sessionEntry.status;
     record.updatedAt = sessionEntry.updatedAt;
     record.archivedAt = sessionEntry.archivedAt;
+    record.stoppedReplyId = sessionEntry.stoppedReplyId;
     record.preview = sessionEntry.previewSnippet ?? undefined;
     record.config = deriveSessionConfig(session.sessionManager);
     record.closed = false;
+    record.leasePath = leasePath;
 
     this.records.set(key, record);
-    await this.bindSessionRuntime(record);
+    this.syncLeaseHeartbeat();
+    await this.bindSessionRuntimeOrDispose(record);
+    this.reportLoadDiagnostics(record, runtime);
     return record;
   }
 
@@ -1140,17 +1821,39 @@ export class SessionSupervisor {
       preview: undefined,
       config: deriveSessionConfig(session.sessionManager),
       runningRunId: undefined,
+      cancellationRequested: false,
+      promptStarting: false,
+      abortOnRunStart: false,
+      pendingRunOutcome: undefined,
+      stoppedReplyId: undefined,
+      runAwaitingSettle: false,
+      stopBeforeSettle: false,
       queuedMessages: [],
+      startingQueuedMessage: undefined,
+      queuedStartScheduled: false,
+      piQueueSync: Promise.resolve(),
+      queuedStartRecheck: false,
+      sendsSettling: 0,
+      queueStepsPending: 0,
+      startedQueuedMessageIds: new Set(),
+      acceptedQueuedMessageIds: new Set(),
+      queuedStartFailed: false,
       closed: false,
       listeners: new Set<SessionEventListener>(),
       eventQueue: Promise.resolve(),
       unsubscribeAgent: undefined,
       pendingHostUiRequests: new Map(),
       extensionUiState: createEmptyExtensionUiState(),
+      undeliveredLoadNotices: [],
       bindingExtensions: false,
       sessionCommands: [],
+      usage: undefined,
       leasePath: undefined,
       transcriptDiskMtimeMs: undefined,
+      appendedCustomEntryIds: new Set(),
+      reloadPending: false,
+      reloadInFlight: undefined,
+      extensionCommandsRunning: 0,
     };
     return record;
   }
@@ -1183,7 +1886,7 @@ export class SessionSupervisor {
     record.runtime = undefined;
     record.session = undefined;
     record.sessionCommands = [];
-    // Release the advisory lease before disposing so another writer can take
+    // Release the lease before disposing so another writer can take
     // over promptly. Runs on every teardown path (close/remove/sync/rebind).
     await this.releaseSessionLease(record);
     if (runtime) {
@@ -1209,37 +1912,30 @@ export class SessionSupervisor {
     }
   }
 
-  /**
-   * Throw {@link SessionLeasedError} if a live foreign writer already holds this
-   * session file. Absent, corrupt, dead, or our own leases never block — the
-   * lease is purely advisory, so any read/stat failure is swallowed.
-   */
-  private async assertSessionNotForeignLeased(sessionFile: string): Promise<void> {
-    const leasePath = sessionLeasePath(sessionFile);
-    let snapshot;
-    try {
-      snapshot = await readLeaseSnapshot(leasePath);
-    } catch {
-      return;
-    }
-    if (!snapshot) {
-      return;
-    }
-    const blocks = leaseBlocksBinding(snapshot, {
+  private leaseStaleness(): LeaseStalenessOptions {
+    return {
       now: Date.now(),
       ttlMs: this.leaseTtlMs,
       self: this.leaseIdentity,
       isPidAlive: this.isPidAlive,
-    });
-    if (blocks) {
-      throw new SessionLeasedError(sessionFile, snapshot.info);
+    };
+  }
+
+  /** Claim the lease for `sessionFile` or throw. Returns the lease path now held. */
+  private async claimSessionLease(sessionFile: string): Promise<string> {
+    const leasePath = sessionLeasePath(sessionFile);
+    const result = await acquireLeaseFile(leasePath, this.leaseStaleness());
+    if (result.status === "held") {
+      throw new SessionLeasedError(sessionFile, result.holder);
     }
+    return leasePath;
   }
 
   /**
-   * Claim (or refresh) the advisory lease for the record's current session file,
-   * moving it if the file changed under a rebind. Best-effort: a write failure
-   * must not stop the runtime from binding.
+   * Hold the lease for the record's current session file, moving it if a
+   * rebind (fork/newSession/switch) changed the file. Freshly created files
+   * cannot be contested, so a failure here is logged rather than thrown; the
+   * reopen path, where a foreign writer can exist, claims before binding.
    */
   private async acquireSessionLease(record: ManagedSessionRecord): Promise<void> {
     const sessionFile = record.sessionFile;
@@ -1247,15 +1943,18 @@ export class SessionSupervisor {
       return;
     }
     const nextLeasePath = sessionLeasePath(sessionFile);
-    if (record.leasePath && record.leasePath !== nextLeasePath) {
+    if (record.leasePath === nextLeasePath) {
+      return; // Already held; the heartbeat keeps it fresh.
+    }
+    if (record.leasePath) {
       await this.releaseSessionLease(record);
     }
     try {
-      await writeLeaseFile(nextLeasePath, buildOwnLease(this.leaseIdentity, Date.now()));
-      record.leasePath = nextLeasePath;
+      record.leasePath = await this.claimSessionLease(sessionFile);
+      this.syncLeaseHeartbeat();
     } catch (error) {
       console.warn(
-        `[pi-sdk-driver] failed to write session lease for ${sessionKey(record.ref)}:`,
+        `[pi-sdk-driver] failed to claim session lease for ${sessionKey(record.ref)}:`,
         error,
       );
     }
@@ -1267,14 +1966,62 @@ export class SessionSupervisor {
       return;
     }
     record.leasePath = undefined;
+    this.syncLeaseHeartbeat();
+    await this.releaseLeasePath(leasePath);
+  }
+
+  private async releaseLeasePath(leasePath: string): Promise<void> {
     try {
-      await removeLeaseFile(leasePath);
+      await releaseLeaseFile(leasePath, this.leaseIdentity);
     } catch (error) {
-      console.warn(
-        `[pi-sdk-driver] failed to remove session lease for ${sessionKey(record.ref)}:`,
-        error,
-      );
+      console.warn(`[pi-sdk-driver] failed to release session lease ${leasePath}:`, error);
     }
+  }
+
+  /** Run the heartbeat only while this process holds at least one lease. */
+  private syncLeaseHeartbeat(): void {
+    const holdsLease = [...this.records.values()].some((record) => record.leasePath);
+    if (holdsLease && !this.leaseHeartbeat) {
+      this.leaseHeartbeat = setInterval(() => {
+        this.refreshHeldLeases().catch((error: unknown) => {
+          console.warn("[pi-sdk-driver] session lease heartbeat failed:", error);
+        });
+      }, DEFAULT_LEASE_HEARTBEAT_MS);
+      // Never keep the process alive just to refresh leases.
+      this.leaseHeartbeat.unref?.();
+    } else if (!holdsLease && this.leaseHeartbeat) {
+      clearInterval(this.leaseHeartbeat);
+      this.leaseHeartbeat = undefined;
+    }
+  }
+
+  private async refreshHeldLeases(): Promise<void> {
+    for (const record of this.records.values()) {
+      const leasePath = record.leasePath;
+      if (!leasePath) {
+        continue;
+      }
+      try {
+        const result = await refreshLeaseFile(leasePath, this.leaseIdentity, Date.now());
+        if (result === "lost" && record.leasePath === leasePath) {
+          // Only possible if this process stopped refreshing for a whole TTL
+          // (e.g. it was suspended) and another writer took the file over.
+          // Stop writing it: close the runtime so a later open has to claim
+          // the lease again and reports who holds it.
+          console.warn(
+            `[pi-sdk-driver] lost session lease for ${sessionKey(record.ref)} to another writer; closing it.`,
+          );
+          record.leasePath = undefined;
+          await this.closeSession(record.ref);
+        }
+      } catch (error) {
+        console.warn(
+          `[pi-sdk-driver] failed to refresh session lease for ${sessionKey(record.ref)}:`,
+          error,
+        );
+      }
+    }
+    this.syncLeaseHeartbeat();
   }
 
   private async rebindRuntimeSession(
@@ -1290,6 +2037,9 @@ export class SessionSupervisor {
 
     if (previousKey !== nextKey) {
       const existingTarget = this.records.get(nextKey);
+      // The stopped-reply mark belongs to the session being switched to, not the one left.
+      const targetStoppedReplyId = (await this.catalogs.sessions.getSession(nextRef))
+        ?.stoppedReplyId;
       if (existingTarget && existingTarget !== record) {
         for (const listener of existingTarget.listeners) {
           record.listeners.add(listener);
@@ -1301,10 +2051,14 @@ export class SessionSupervisor {
       }
       this.records.delete(previousKey);
       record.ref = nextRef;
+      record.stoppedReplyId = targetStoppedReplyId;
       this.records.set(nextKey, record);
     }
 
     record.session = session;
+    // The old session's agent_settled will not reach this record any more.
+    record.runAwaitingSettle = session.isStreaming;
+    record.stopBeforeSettle = false;
     record.sessionFile = session.sessionFile ?? session.sessionManager.getSessionFile();
     record.unsubscribeAgent?.();
     record.unsubscribeAgent = session.subscribe((event) => {
@@ -1314,6 +2068,14 @@ export class SessionSupervisor {
     try {
       await session.bindExtensions({
         uiContext: this.createExtensionUiContext(record),
+        // Tells extensions a host UI is attached (terminal pi says "tui"; the default is "print").
+        mode: "rpc",
+        abortHandler: () => {
+          if (session.isStreaming) record.cancellationRequested = true;
+          void session.abort().catch((error: unknown) => {
+            console.warn("[pi-sdk-driver] extension abort failed", error);
+          });
+        },
         commandContextActions: this.createCommandContextActions(record),
         onError: (error) => {
           const unsupportedIssue = parseUnsupportedHostUiErrorMessage(error.error);
@@ -1332,6 +2094,20 @@ export class SessionSupervisor {
       record.bindingExtensions = false;
     }
     record.sessionCommands = this.collectSessionCommands(session);
+    this.refreshUsage(record);
+  }
+
+  /**
+   * Bind a freshly opened runtime; if binding fails, dispose it (releasing its
+   * lease) so a half-bound record never keeps holding the session.
+   */
+  private async bindSessionRuntimeOrDispose(record: ManagedSessionRecord): Promise<void> {
+    try {
+      await this.bindSessionRuntime(record);
+    } catch (error) {
+      await this.disposeRecordRuntimeSafely(record);
+      throw error;
+    }
   }
 
   private async bindSessionRuntime(record: ManagedSessionRecord): Promise<void> {
@@ -1372,7 +2148,7 @@ export class SessionSupervisor {
     record: ManagedSessionRecord,
   ): ExtensionCommandContextActions {
     return {
-      waitForIdle: () => this.requireSession(record).agent.waitForIdle(),
+      waitForIdle: () => this.requireSession(record).waitForIdle(),
       newSession: async (options) => {
         const { cancelled } = await this.requireRuntime(record).newSession(options);
         await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
@@ -1389,19 +2165,29 @@ export class SessionSupervisor {
         return { cancelled: result.cancelled };
       },
       switchSession: async (sessionPath, options) => {
-        // switchSession adopts an arbitrary existing JSONL. Refuse before the
-        // runtime opens it if a live foreign writer holds it, mirroring the
-        // reopen path so this seam can't silently fork a leased session.
-        await this.assertSessionNotForeignLeased(sessionPath);
-        const { cancelled } = await this.requireRuntime(record).switchSession(sessionPath, options);
+        // switchSession adopts an arbitrary existing JSONL. Claim it before the
+        // runtime opens it, mirroring the reopen path, so this seam can't fork
+        // a session another process holds. The rebind then moves our lease.
+        const claimedPath = await this.claimSessionLease(sessionPath);
+        const releaseUnusedClaim = async () => {
+          if (record.leasePath !== claimedPath) {
+            await this.releaseLeasePath(claimedPath);
+          }
+        };
+        let cancelled: boolean;
+        try {
+          ({ cancelled } = await this.requireRuntime(record).switchSession(sessionPath, options));
+        } catch (error) {
+          await releaseUnusedClaim();
+          throw error;
+        }
+        if (cancelled) {
+          await releaseUnusedClaim();
+        }
         await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
         return { cancelled };
       },
-      reload: async () => {
-        this.resetExtensionUi(record);
-        await this.requireSession(record).reload();
-        await this.syncRecordAfterSessionMutation(record, { emitUpdate: true });
-      },
+      reload: () => this.runReload(record),
     };
   }
 
@@ -1436,6 +2222,9 @@ export class SessionSupervisor {
         const onAbort = () => {
           cleanup();
           resolve(defaultValue);
+          // pi closed the dialog itself (MCP sign-in aborts its "paste the URL" input once the
+          // browser callback arrives), so the host has to take it down too.
+          this.emitHostUiRequest(record, { kind: "dismiss", requestId });
         };
 
         opts?.signal?.addEventListener("abort", onAbort, { once: true });
@@ -1640,21 +2429,6 @@ export class SessionSupervisor {
     await session.followUp(text, images ? [...images] : undefined);
   }
 
-  private findModel(provider: string, modelId: string) {
-    return (
-      this.modelRegistry?.find(provider, modelId) ??
-      this.modelCatalogOverlay?.find(provider, modelId)
-    );
-  }
-
-  private resolveModel(provider: string, modelId: string) {
-    const model = this.findModel(provider, modelId);
-    if (!model) {
-      throw new Error(`Unknown model ${provider}:${modelId}`);
-    }
-    return model;
-  }
-
   private applySessionThinkingLevel(session: AgentSession, thinkingLevel: string): void {
     const availableLevels = session.getAvailableThinkingLevels();
     const effectiveLevel = clampThinkingLevel(
@@ -1671,7 +2445,7 @@ export class SessionSupervisor {
 
   private async emitModelSelection(
     session: AgentSession,
-    model: ReturnType<SessionSupervisor["resolveModel"]>,
+    model: PiModelInfo,
     previousModel: AgentSession["model"],
   ): Promise<void> {
     const emitModelSelect = (
@@ -1706,6 +2480,24 @@ export class SessionSupervisor {
       ],
       { persistSnapshot: false },
     );
+  }
+
+  /**
+   * pi returns what went wrong while loading a session (an unknown or valueless
+   * extension flag, a provider an extension failed to register) instead of
+   * throwing; terminal pi prints these at startup, so show them as extension errors.
+   */
+  private reportLoadDiagnostics(record: ManagedSessionRecord, runtime: AgentSessionRuntime): void {
+    for (const diagnostic of runtime.diagnostics) {
+      const request: NotifyHostUiRequest = {
+        kind: "notify",
+        requestId: crypto.randomUUID(),
+        level: diagnostic.type,
+        message: diagnostic.message,
+      };
+      if (record.listeners.size > 0) this.emitHostUiRequest(record, request);
+      else record.undeliveredLoadNotices.push(request);
+    }
   }
 
   private emitExtensionError(
@@ -1866,11 +2658,13 @@ export class SessionSupervisor {
       ? (record.runningRunId ?? crypto.randomUUID())
       : undefined;
     record.config = deriveSessionConfig(session.sessionManager);
-    record.preview =
-      session.messages.length > 0
-        ? extractPreview(session.messages[session.messages.length - 1])
-        : undefined;
+    const displayMessages = displayMessagesFromSession(session.sessionManager);
+    record.preview = extractPreview(
+      displayMessages.filter((message) => !isHiddenCustomMessage(message)).at(-1),
+    );
     record.sessionCommands = this.collectSessionCommands(session);
+    // Tree navigation and reloads change which branch pi counts.
+    this.refreshUsage(record);
     await this.persistSnapshot(record);
     if (options.emitUpdate) {
       await this.emit(record, sessionUpdatedEvent(record));
@@ -1909,13 +2703,47 @@ export class SessionSupervisor {
     );
   }
 
+  /**
+   * Saves which reply a stopped run left newest, straight to the catalog for the session the
+   * run belonged to: a queued snapshot write could land after a session switch re-keys the
+   * record. The record keeps a copy for snapshots only; the guarded archive reads the catalog.
+   */
+  private markStoppedReply(record: ManagedSessionRecord, replyId: string | undefined): void {
+    record.stoppedReplyId = replyId;
+    const ref = { ...record.ref };
+    const key = sessionKey(ref);
+    const settled = () => {
+      if (this.stopMarkWrites.get(key) === write) this.stopMarkWrites.delete(key);
+    };
+    const write: Promise<void> = this.catalogs.sessions.setStoppedReplyId(ref, replyId).then(
+      () => {
+        this.failedStopMarkWrites.delete(key);
+        settled();
+      },
+      (error: unknown) => {
+        this.failedStopMarkWrites.add(key);
+        settled();
+        console.warn(`[pi-sdk-driver] saving the stopped run for ${key} failed:`, error);
+      },
+    );
+    this.stopMarkWrites.set(key, write);
+  }
+
   private handleAgentEvent(record: ManagedSessionRecord, event: AgentSessionEvent): void {
     const mapped = this.mapAgentEvent(record, event);
     if (mapped.length === 0) {
+      if (event.type === "agent_settled" || event.type === "compaction_end") {
+        this.whenIdle(record);
+      }
       return;
     }
 
-    this.queueDriverEvents(record, mapped);
+    this.queueDriverEvents(record, mapped, {
+      persistSnapshot: shouldPersistSnapshotForAgentEvent(event.type),
+    });
+    if (event.type === "agent_settled" || event.type === "compaction_end") {
+      this.whenIdle(record);
+    }
   }
 
   private mapAgentEvent(
@@ -1923,21 +2751,39 @@ export class SessionSupervisor {
     event: AgentSessionEvent,
   ): SessionDriverEvent[] {
     const timestamp = nowIso();
+    // Calls a tool makes through ctx.executeTool() carry parentToolCallId. Pi saves them only on
+    // the parent's result, so the timeline shows the parent call alone, live and after reload.
+    if ("parentToolCallId" in event && event.parentToolCallId) {
+      return [];
+    }
 
     switch (event.type) {
       case "agent_start":
+        if (record.abortOnRunStart && record.session) {
+          record.abortOnRunStart = false;
+          record.session.abort().catch((error: unknown) => {
+            console.warn("[pi-sdk-driver] deferred abort failed", error);
+          });
+        }
+        record.runningRunId ??= crypto.randomUUID();
+        record.pendingRunOutcome = undefined;
+        this.markStoppedReply(record, undefined);
+        record.runAwaitingSettle = true;
+        record.status = "running";
+        return [sessionUpdatedEvent(record)];
       case "turn_start":
         record.status = "running";
         return [sessionUpdatedEvent(record)];
       case "message_start":
       case "message_end":
-        if (event.message.role === "user") {
-          const queuedMessage = reconcileQueuedMessagesForStartedUserMessage(
-            record,
-            event.message,
-            timestamp,
-          );
+        // pi emits both for a user message; only the start may match, or a second queued
+        // message with the same text would count as started too.
+        if (event.type === "message_start" && event.message.role === "user") {
+          const queuedMessage =
+            takeStartingQueuedMessage(record, timestamp) ??
+            reconcileQueuedMessagesForStartedUserMessage(record, event.message, timestamp);
           if (queuedMessage) {
+            record.startedQueuedMessageIds.add(queuedMessage.id);
             this.updatePreviewFromMessage(record, event.message);
             return [
               {
@@ -1951,6 +2797,15 @@ export class SessionSupervisor {
           }
         }
         this.updatePreviewFromMessage(record, event.message);
+        if (event.type === "message_end" && event.message.role === "custom") {
+          this.appendCustomMessageItem(record, event.message);
+        }
+        if (event.type === "message_end" && event.message.role === "assistant") {
+          return toDriverEvents(
+            { type: "assistantMessageEnded", sessionRef: record.ref, timestamp },
+            record,
+          );
+        }
         return [sessionUpdatedEvent(record)];
       case "message_update":
         this.updatePreviewFromMessage(record, event.message);
@@ -2002,27 +2857,96 @@ export class SessionSupervisor {
             timestamp,
             callId: event.toolCallId,
             success: !event.isError,
-            output: event.result,
+            // Match the saved tool result. Pi 0.99 results can also carry structuredContent
+            // (up to 1 MiB of bash output) that Pi never saves.
+            output: persistedToolOutput(event.result),
           },
           record,
         );
       case "turn_end":
+        // The reply is persisted by turn_end, so pi's context count includes it.
+        this.refreshUsage(record);
         return [sessionUpdatedEvent(record)];
+      case "compaction_end":
+        this.refreshUsage(record);
+        return [sessionUpdatedEvent(record)];
+      case "entry_appended":
+        if (isExtensionCardEntry(event.entry) || isExtensionPinEntry(event.entry)) {
+          return [
+            {
+              type: "transcriptItemAppended" as const,
+              sessionRef: record.ref,
+              timestamp,
+              item: isExtensionPinEntry(event.entry)
+                ? transcriptItemFromPinEntry(event.entry)
+                : transcriptItemFromCardEntry(event.entry),
+              ...(record.runningRunId ? { runId: record.runningRunId } : {}),
+            },
+          ];
+        }
+        // Custom messages an extension returns from a turn or settle boundary.
+        if (event.entry.type === "custom_message") {
+          const item = customMessageTranscriptItem(
+            { ...event.entry, role: "custom" },
+            event.entry.id,
+            event.entry.timestamp,
+          );
+          return item ? this.customMessageItemEvents(record, item) : [];
+        }
+        // Cache-warming refreshes land as usage entries. pi announces them
+        // before rescheduling the next refresh, so read once it has.
+        if (event.entry.type !== "usage") return [];
+        queueMicrotask(() => {
+          if (record.closed) return;
+          this.refreshUsage(record);
+          this.queueDriverEvents(record, [sessionUpdatedEvent(record)], { persistSnapshot: false });
+        });
+        return [];
       case "agent_end": {
-        const outcome = determineRunOutcome(event.messages);
+        // Pi can retry or continue from agent_before_settle after agent_end.
+        // Keep one desktop run alive until Pi publishes its settled boundary.
+        record.pendingRunOutcome = determineRunOutcome(
+          event.messages,
+          record.cancellationRequested,
+        );
+        return [sessionUpdatedEvent(record)];
+      }
+      case "agent_settled": {
+        const outcome = record.cancellationRequested
+          ? { status: "cancelled" as const }
+          : record.pendingRunOutcome;
+        record.pendingRunOutcome = undefined;
+        // pi captures `aborted` before awaiting extension agent_settled handlers, so a Stop
+        // the driver accepted during them counts too, even if another prompt came since.
+        const stopped = event.aborted || record.stopBeforeSettle;
+        record.cancellationRequested = false;
+        record.runAwaitingSettle = false;
+        record.stopBeforeSettle = false;
+        this.markStoppedReply(
+          record,
+          stopped && record.session
+            ? newestReplyEntryId(record.session.sessionManager.getBranch())
+            : undefined,
+        );
         const runId = record.runningRunId;
         record.runningRunId = undefined;
-        record.status = outcome.success ? "idle" : "failed";
+        record.status = outcome?.status === "failed" ? "failed" : "idle";
         record.updatedAt = timestamp;
-        if (!outcome.success && outcome.error) {
+        if (outcome?.status === "failed") {
           record.preview = outcome.error.message;
         }
         if (record.session) {
           record.sessionCommands = this.collectSessionCommands(record.session);
         }
+        // Cache warming is armed or stopped once the run settles.
+        this.refreshUsage(record);
+
+        // User cancellation is neither successful completion nor a runtime
+        // failure. Publish idle without triggering completion/failure consumers.
+        if (!outcome || outcome.status === "cancelled") return [sessionUpdatedEvent(record)];
 
         return toDriverEvents(
-          outcome.success
+          outcome.status === "completed"
             ? {
                 type: "runCompleted" as const,
                 sessionRef: record.ref,
@@ -2033,7 +2957,7 @@ export class SessionSupervisor {
                 type: "runFailed" as const,
                 sessionRef: record.ref,
                 timestamp,
-                error: outcome.error ?? toSessionErrorInfo(undefined, "RUN_FAILED"),
+                error: outcome.error,
               },
           record,
           runId,
@@ -2042,6 +2966,83 @@ export class SessionSupervisor {
       default:
         return [];
     }
+  }
+
+  private refreshUsage(record: ManagedSessionRecord): void {
+    const session = record.session;
+    if (!session) {
+      record.usage = undefined;
+      return;
+    }
+    try {
+      const provider = session.model?.provider;
+      record.usage = readSessionUsage(
+        session,
+        provider ? this.planLimitsByProvider.get(provider) : undefined,
+      );
+    } catch (error) {
+      console.warn("[pi-sdk-driver] reading session usage failed", error);
+    }
+  }
+
+  /**
+   * Pi persists an idle custom message before its message_end, so its entry is the leaf;
+   * a queued or turn-starting one is persisted just after, once this emit returns.
+   */
+  private appendCustomMessageItem(
+    record: ManagedSessionRecord,
+    message: Extract<AgentSessionEvent, { type: "message_end" }>["message"],
+  ): void {
+    const createdAt = nowIso();
+    const draft = customMessageTranscriptItem(message as Record<string, unknown>, "", createdAt);
+    if (!draft) return;
+    const append = (entryId: string) => {
+      this.queueDriverEvents(
+        record,
+        this.customMessageItemEvents(record, { ...draft, id: entryId }),
+        {
+          persistSnapshot: false,
+        },
+      );
+    };
+    const find = (depth: number) => {
+      const sessionManager = record.session?.sessionManager;
+      return sessionManager
+        ? findCustomMessageEntryId(sessionManager, message, record.appendedCustomEntryIds, depth)
+        : undefined;
+    };
+    // Checking the leaf first matters: two idle sends with equal text are both persisted
+    // before a microtask runs, and a later scan would hand them each other's ids.
+    const leafId = find(1);
+    if (leafId) {
+      append(leafId);
+      return;
+    }
+    queueMicrotask(() => {
+      if (record.closed) return;
+      const entryId = find(20);
+      if (entryId) append(entryId);
+      else
+        console.warn(
+          `[pi-sdk-driver] custom message entry not found for ${sessionKey(record.ref)}`,
+        );
+    });
+  }
+
+  private customMessageItemEvents(
+    record: ManagedSessionRecord,
+    item: SessionTranscriptCustomMessage,
+  ): SessionDriverEvent[] {
+    record.appendedCustomEntryIds.add(item.id);
+    return [
+      {
+        type: "transcriptItemAppended",
+        sessionRef: record.ref,
+        timestamp: item.createdAt,
+        item,
+        ...(record.runningRunId ? { runId: record.runningRunId } : {}),
+      },
+    ];
   }
 
   private updatePreviewFromMessage(record: ManagedSessionRecord, message: unknown): void {
@@ -2134,15 +3135,63 @@ export class SessionSupervisor {
     return listing.workspaces.length;
   }
 
-  private async touchWorkspace(workspace: WorkspaceRef): Promise<void> {
+  private async touchWorkspace(workspaceId: WorkspaceId): Promise<void> {
+    await this.runWorkspaceMutation(workspaceId, () => this.touchWorkspaceNow(workspaceId));
+  }
+
+  private async touchWorkspaceNow(
+    workspaceId: WorkspaceId,
+  ): Promise<WorkspaceCatalogSnapshot["workspaces"][number] | undefined> {
+    const current = await this.catalogs.workspaces.getWorkspace(workspaceId);
+    if (!current) {
+      return undefined;
+    }
+
+    const touched = {
+      ...current,
+      lastOpenedAt: nowIso(),
+    };
+    await this.catalogs.workspaces.upsertWorkspace(touched);
+    return touched;
+  }
+
+  private async registerWorkspaceRef(workspace: WorkspaceRef): Promise<void> {
+    await this.runWorkspaceMutation(workspace.workspaceId, () =>
+      this.registerWorkspaceRefNow(workspace),
+    );
+  }
+
+  private async registerWorkspaceRefNow(workspace: WorkspaceRef): Promise<void> {
+    const current = await this.catalogs.workspaces.getWorkspace(workspace.workspaceId);
     await this.catalogs.workspaces.upsertWorkspace({
       workspaceId: workspace.workspaceId,
       path: workspace.path,
-      displayName: workspace.displayName ?? deriveWorkspaceTitle(workspace),
+      displayName: workspace.displayName ?? current?.displayName ?? deriveWorkspaceTitle(workspace),
       lastOpenedAt: nowIso(),
-      sortOrder: await this.deriveWorkspaceSortOrder(workspace.workspaceId),
-      pinned: false,
+      sortOrder: current?.sortOrder ?? (await this.deriveWorkspaceSortOrder(workspace.workspaceId)),
+      pinned: current?.pinned ?? false,
     });
+  }
+
+  private async runWorkspaceMutation<T>(
+    workspaceId: WorkspaceId,
+    mutation: () => Promise<T>,
+  ): Promise<T> {
+    const previous = this.workspaceMutationQueues.get(workspaceId) ?? Promise.resolve();
+    const result = previous.catch(() => undefined).then(mutation);
+    const settled = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.workspaceMutationQueues.set(workspaceId, settled);
+
+    try {
+      return await result;
+    } finally {
+      if (this.workspaceMutationQueues.get(workspaceId) === settled) {
+        this.workspaceMutationQueues.delete(workspaceId);
+      }
+    }
   }
 
   private sessionEntryFromInfo(
@@ -2203,22 +3252,10 @@ export class SessionSupervisor {
       return;
     }
 
-    const nextEntry =
-      archivedAt !== undefined
-        ? { ...sessionEntry, archivedAt }
-        : {
-            sessionRef: sessionEntry.sessionRef,
-            workspaceId: sessionEntry.workspaceId,
-            title: sessionEntry.title,
-            updatedAt: sessionEntry.updatedAt,
-            ...(sessionEntry.previewSnippet !== undefined
-              ? { previewSnippet: sessionEntry.previewSnippet }
-              : {}),
-            ...(sessionEntry.sessionFilePath !== undefined
-              ? { sessionFilePath: sessionEntry.sessionFilePath }
-              : {}),
-            status: sessionEntry.status,
-          };
+    // Unarchiving drops only archivedAt; every other field the entry holds stays.
+    const nextEntry: SessionCatalogSnapshot["sessions"][number] = { ...sessionEntry };
+    if (archivedAt === undefined) delete nextEntry.archivedAt;
+    else nextEntry.archivedAt = archivedAt;
 
     await this.catalogs.sessions.upsertSession(nextEntry);
   }
@@ -2419,14 +3456,34 @@ interface TreeToolCallRecord {
   readonly arguments: Readonly<Record<string, unknown>>;
 }
 
+function toSessionTreeNodeSnapshots(
+  roots: readonly SessionTreeNodeRecord[],
+): SessionTreeNodeSnapshot[] {
+  // Iterative on purpose: one path can be thousands of entries deep.
+  type Pending = {
+    readonly node: SessionTreeNodeRecord;
+    readonly toolCalls: ReadonlyMap<string, TreeToolCallRecord>;
+  };
+  const snapshots: SessionTreeNodeSnapshot[] = [];
+  const stack: Pending[] = [...roots].reverse().map((node) => ({ node, toolCalls: new Map() }));
+  while (stack.length > 0) {
+    const { node, toolCalls } = stack.pop()!;
+    snapshots.push(toSessionTreeNodeSnapshot(node, toolCalls));
+    const childToolCalls = extendTreeToolCalls(toolCalls, node.entry);
+    for (const child of [...node.children].reverse()) {
+      stack.push({ node: child, toolCalls: childToolCalls });
+    }
+  }
+  return snapshots;
+}
+
 function toSessionTreeNodeSnapshot(
   node: SessionTreeNodeRecord,
-  toolCalls: ReadonlyMap<string, TreeToolCallRecord> = new Map(),
+  toolCalls: ReadonlyMap<string, TreeToolCallRecord>,
 ): SessionTreeNodeSnapshot {
   const role = treeNodeRole(node.entry);
   const customType = treeNodeCustomType(node.entry);
   const preview = treeNodePreview(node.entry, toolCalls);
-  const childToolCalls = extendTreeToolCalls(toolCalls, node.entry);
   return {
     id: node.entry.id,
     parentId: node.entry.parentId,
@@ -2437,7 +3494,6 @@ function toSessionTreeNodeSnapshot(
     ...(customType ? { customType } : {}),
     title: treeNodeTitle(node.entry),
     ...(preview ? { preview } : {}),
-    children: node.children.map((child) => toSessionTreeNodeSnapshot(child, childToolCalls)),
   };
 }
 
@@ -2530,6 +3586,10 @@ function treeNodeTitle(entry: SessionTreeNodeRecord["entry"]): string {
       return "Label";
     case "session_info":
       return "Title";
+    case "context_edit":
+      return "Context edit";
+    case "usage":
+      return "Usage";
   }
   return "Entry";
 }
@@ -2557,6 +3617,10 @@ function treeNodePreview(
       return entry.label ?? "(cleared)";
     case "session_info":
       return entry.name || "(empty)";
+    case "context_edit":
+      return `${entry.replacement === null ? "Omit" : "Replace"} ${entry.targetId} in model context`;
+    case "usage":
+      return entry.note ?? `${entry.kind}: ${entry.provider}:${entry.model}`;
     default:
       return undefined;
   }
@@ -2736,6 +3800,41 @@ function queuedMessageFromInput(
   };
 }
 
+/**
+ * A message pi delivered stays listed when its text did not match the started one (pi expanded
+ * a template, say). pi queues each kind in list order and takes from the front, so what it still
+ * holds is the last of each kind, as many as it counts; the rest count as started. Call it only
+ * when pi's queue was built from the list (no rebuild in flight).
+ */
+function forgetDeliveredQueuedMessages(
+  record: ManagedSessionRecord,
+  session: AgentSession,
+): SessionQueuedMessage[] {
+  const steers = record.queuedMessages.filter((message) => message.mode === "steer");
+  const followUps = record.queuedMessages.filter((message) => message.mode === "followUp");
+  const held = new Set([
+    ...steers.slice(Math.max(0, steers.length - session.getSteeringMessages().length)),
+    ...followUps.slice(Math.max(0, followUps.length - session.getFollowUpMessages().length)),
+  ]);
+  for (const message of record.queuedMessages) {
+    if (!held.has(message)) record.startedQueuedMessageIds.add(message.id);
+  }
+  record.queuedMessages = record.queuedMessages.filter((message) => held.has(message));
+  return record.queuedMessages;
+}
+
+/** pi's first user message after a queued message started a turn is that message. */
+function takeStartingQueuedMessage(
+  record: ManagedSessionRecord,
+  timestamp: string,
+): SessionQueuedMessage | undefined {
+  const started = record.startingQueuedMessage;
+  if (!started) return undefined;
+  record.startingQueuedMessage = undefined;
+  record.updatedAt = timestamp;
+  return started;
+}
+
 function reconcileQueuedMessagesForStartedUserMessage(
   record: ManagedSessionRecord,
   message: unknown,
@@ -2771,6 +3870,34 @@ function reconcileQueuedMessagesForStartedUserMessage(
   return undefined;
 }
 
+/**
+ * Pi stores the message's own content, so identity ties the entry to the event; the entry is
+ * written after the message was created, which rules out an older entry with equal text.
+ */
+function findCustomMessageEntryId(
+  sessionManager: SessionManager,
+  message: Extract<AgentSessionEvent, { type: "message_end" }>["message"],
+  claimed: ReadonlySet<string>,
+  depth: number,
+): string | undefined {
+  if (message.role !== "custom") return undefined;
+  const branch = sessionManager.getBranch();
+  for (let index = branch.length - 1; index >= Math.max(0, branch.length - depth); index -= 1) {
+    const entry = branch[index];
+    if (
+      entry?.type === "custom_message" &&
+      entry.content === message.content &&
+      entry.customType === message.customType &&
+      entry.display === message.display &&
+      (typeof message.timestamp !== "number" || Date.parse(entry.timestamp) >= message.timestamp) &&
+      !claimed.has(entry.id)
+    ) {
+      return entry.id;
+    }
+  }
+  return undefined;
+}
+
 function sessionUpdatedEvent(record: ManagedSessionRecord): SessionDriverEvent {
   return {
     type: "sessionUpdated",
@@ -2788,4 +3915,15 @@ function toDriverEvents(
   const id = runId ?? record.runningRunId;
   const event = id ? { ...base, runId: id } : base;
   return [event, sessionUpdatedEvent(record)];
+}
+
+/** A turn (or the steps before it), a compaction or an extension command is running. */
+function isRecordBusy(record: ManagedSessionRecord): boolean {
+  return (
+    record.runningRunId !== undefined ||
+    record.promptStarting ||
+    record.session?.isStreaming === true ||
+    record.session?.isCompacting === true ||
+    record.extensionCommandsRunning > 0
+  );
 }

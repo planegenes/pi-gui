@@ -178,6 +178,31 @@ async function expectNoHorizontalOverflow(window: Page, expanded: boolean): Prom
     });
 }
 
+// A long label must stay on the chevron's line instead of wrapping below it.
+async function expectToolLabelBesideChevron(window: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      window.evaluate(() => {
+        const chevron = document.querySelector(".timeline-tool__chevron");
+        const label = document.querySelector(".timeline-tool__label");
+        if (!chevron || !label) {
+          throw new Error("Expected a tool chevron and label");
+        }
+        const chevronRect = chevron.getBoundingClientRect();
+        const labelRect = label.getBoundingClientRect();
+        const lineHeight = Number.parseFloat(getComputedStyle(label).lineHeight);
+        return {
+          sameLine:
+            Math.abs(
+              labelRect.top + labelRect.height / 2 - (chevronRect.top + chevronRect.height / 2),
+            ) <= 2,
+          singleLine: labelRect.height <= lineHeight + 1,
+        };
+      }),
+    )
+    .toEqual({ sameLine: true, singleLine: true });
+}
+
 async function saveProofScreenshot(
   window: Page,
   proofDir: string | undefined,
@@ -235,6 +260,7 @@ test("keeps long tool metadata and user rows inside the transcript at wide and n
     await expect(toolHeader).toHaveAttribute("aria-expanded", "false");
 
     await expectNoHorizontalOverflow(window, false);
+    await expectToolLabelBesideChevron(window);
     await saveProofScreenshot(window, proofDir, "wide-collapsed.png");
 
     await toolHeader.click();
@@ -249,9 +275,63 @@ test("keeps long tool metadata and user rows inside the transcript at wide and n
     await toolHeader.click();
     await expect(toolHeader).toHaveAttribute("aria-expanded", "false");
     await expectNoHorizontalOverflow(window, false);
+    await expectToolLabelBesideChevron(window);
     await saveProofScreenshot(window, proofDir, "narrow-collapsed.png");
   } finally {
     await harness.close();
     await saveProofVideo(video, proofDir);
+  }
+});
+
+test("keeps a run error with a huge unbroken token inside the composer and transcript", async () => {
+  test.setTimeout(60_000);
+  const userDataDir = await makeUserDataDir();
+  const workspacePath = await makeWorkspace("composer-error-overflow-workspace");
+  const harness = await launchDesktop(userDataDir, {
+    initialWorkspaces: [workspacePath],
+    testMode: "background",
+  });
+
+  try {
+    const window = await harness.firstWindow();
+    await setElectronWindowSize(harness, window, NARROW_WINDOW);
+    await waitForWorkspaceByPath(window, workspacePath);
+    await createNamedThread(window, "Composer error overflow");
+
+    // A provider error that echoes a pasted token, as a 401 body might.
+    const token = `eyJhbGciOiJIUzI1NiJ9.${"eyJzdWIiOiJlcnJvci10b2tlbiJ9".repeat(300)}.sig`;
+    const failed: Extract<SessionDriverEvent, { type: "runFailed" }> = {
+      type: "runFailed",
+      sessionRef: await selectedSessionRef(window),
+      timestamp: new Date().toISOString(),
+      error: { message: `Provider rejected bearer ${token}` },
+    };
+    await emitTestSessionEvent(harness, failed);
+
+    const banner = window.getByTestId("composer-error-banner");
+    await expect(banner).toContainText(token);
+    for (const control of [window.getByTestId("composer"), window.getByTestId("send")]) {
+      await expect(control).toBeInViewport({ ratio: 1 });
+    }
+    // The same message also lands in the transcript as the failed run's activity row.
+    await expect(window.locator(".timeline-activity--error", { hasText: token })).toBeVisible();
+    const layout = await banner.evaluate((element) => {
+      const surface = element.closest<HTMLElement>(".composer__surface");
+      const pane = document.querySelector<HTMLElement>('[data-testid="timeline-pane"]');
+      if (!surface || !pane) throw new Error("Expected the composer and the timeline pane");
+      return {
+        bannerFitsItsBox: element.scrollWidth <= element.clientWidth + 1,
+        bannerWithinComposer:
+          element.getBoundingClientRect().right <= surface.getBoundingClientRect().right + 1,
+        paneHasNoHorizontalOverflow: pane.scrollWidth <= pane.clientWidth + 1,
+      };
+    });
+    expect(layout).toEqual({
+      bannerFitsItsBox: true,
+      bannerWithinComposer: true,
+      paneHasNoHorizontalOverflow: true,
+    });
+  } finally {
+    await harness.close();
   }
 });

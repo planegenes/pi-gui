@@ -65,7 +65,7 @@ test("supports keyboard shortcuts, slash menus, and topbar controls through the 
   try {
     const window = await harness.firstWindow();
     await createNamedThread(window, "Controls session");
-    await expect(window.locator(".topbar__session")).toHaveText("Controls session");
+    await expect(window.locator(".chat-header__title")).toHaveText("Controls session");
 
     const composer = window.getByTestId("composer");
 
@@ -73,7 +73,7 @@ test("supports keyboard shortcuts, slash menus, and topbar controls through the 
     await expect(window.getByTestId("settings-surface")).toBeVisible();
     await expect(window.locator(".view-header__title")).toContainText("General");
 
-    await window.keyboard.press(desktopShortcut("Shift+O"));
+    await window.keyboard.press(desktopShortcut("N"));
     await expect(window.getByTestId("new-thread-composer")).toBeVisible();
     await expect(window.getByTestId("new-thread-composer")).toBeFocused();
 
@@ -122,7 +122,9 @@ test("supports keyboard shortcuts, slash menus, and topbar controls through the 
     await composer.press("Enter");
     await expect(optionsMenu).toHaveCount(0);
     await expect(window.getByTestId("transcript")).toContainText("Thinking set to max");
-    await expect(window.locator(".composer__hint")).toContainText("max");
+    await expect(
+      window.locator(".composer").getByRole("button", { name: "max", exact: true }),
+    ).toBeVisible();
 
     await composer.fill("Keep the draft /thinking");
     await expect(optionsMenu).toBeVisible();
@@ -212,10 +214,7 @@ test("dark mode keeps the send button visible before and after typing", async ()
     await expect(settingsSurface).toBeVisible();
     await settingsSurface.getByRole("button", { name: "Appearance", exact: true }).click();
     await expect(window.locator(".view-header__title")).toHaveText("Appearance");
-    await settingsSurface
-      .locator(".settings-row", { hasText: "Dark" })
-      .locator('input[type="radio"]')
-      .click();
+    await settingsSurface.getByRole("radio", { name: "Dark", exact: true }).click();
     await expect
       .poll(() => window.evaluate(() => document.documentElement.classList.contains("dark")))
       .toBe(true);

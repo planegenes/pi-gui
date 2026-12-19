@@ -1,26 +1,61 @@
+import type {
+  ExtensionViewOpenFile,
+  DesktopExtensionViewInfo,
+  OpenExtensionViewInput,
+  ExtensionViewConnection,
+  ExtensionViewMessage,
+  ExtensionViewCatalogChange,
+} from "../contracts/extension-views";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import { PRELOAD_DEV_RELOAD_MARKER } from "./dev-reload-preload-probe";
 import {
+  createDesktopCommandSubscription,
   desktopIpc,
+  drawWindowControlsArgument,
+  type PiDesktopApi,
   type CustomProviderConfig,
   type CustomProviderProbeInput,
   type CustomProviderProbeResult,
+  type McpServerScope,
+  type McpServersSnapshot,
+  type NewMcpServerInput,
   type ChangedFilesResult,
-  type BackgroundImageSourcePayload,
-  type BackgroundImagePickResult,
   type DesktopNotificationPermissionStatus,
-  type EditorDescriptor,
-  type PickedBackgroundImage,
   type WorkspaceFilePreview,
   type PiDesktopCommand,
+  type PiDesktopStateListener,
+  type PiDesktopStatePush,
+  type PiDesktopSelectedTranscriptListener,
   type TerminalDataEvent,
   type TerminalErrorEvent,
   type TerminalExitEvent,
   type TerminalPanelSnapshot,
   type TerminalSize,
-} from "../src/ipc";
+  type BackgroundImagePickResult,
+  type PickedBackgroundImage,
+} from "../contracts/ipc";
+import type { ExtensionActionEffect, ExtensionActionRequest } from "../contracts/extension-actions";
+import type { ClipboardImageRead } from "../contracts/composer-attachments";
+import type { DesktopEditorList } from "../contracts/editors";
 import type {
-  DiscoveredPiProject,
+  BackgroundImageSettings,
+  BackgroundImageSourcePayload,
+} from "../contracts/background-image";
+import type { SaveTaskWorkbenchTemplateInput, TaskWorkbenchTemplate } from "../contracts/workbench";
+import type {
+  TurnChangesInput,
+  TurnChangesResult,
+  GetReviewInput,
+  ReviewResult,
+  ReviewFileInput,
+  ReviewFileResult,
+  SetReviewFileReviewedInput,
+  SetReviewFileReviewedResult,
+  ChangeReviewFileStageInput,
+  ChangeReviewFileStageResult,
+} from "../contracts/review";
+import type { SessionRef } from "@pi-gui/session-driver/types";
+import type {
   NavigateSessionTreeOptions,
   NavigateSessionTreeResult,
   SessionTreeSnapshot,
@@ -29,23 +64,24 @@ import type { HostUiResponse } from "@pi-gui/session-driver";
 import type { RuntimeSettingsSnapshot } from "@pi-gui/session-driver/runtime-types";
 import type {
   AppView,
-  BackgroundImageSettings,
   ComposerAttachment,
-  ComposerImageAttachment,
   CreateSessionInput,
   CreateWorktreeInput,
   DesktopAppState,
   ForkThreadInput,
-  LocalePreference,
   NotificationPreferences,
   RemoveWorktreeInput,
   SendChildThreadFollowUpInput,
   SetChildSupervisionLoopInput,
   SelectedTranscriptRecord,
+  SessionExtensionUiUpdate,
   StartThreadInput,
   ThemePresetId,
+  ThreadGrouping,
   WorkspaceSessionTarget,
-} from "../src/desktop-state";
+  CreateScheduledTaskInput,
+  UpdateScheduledTaskInput,
+} from "../contracts/desktop-state";
 
 const devReloadMarkersEnabled = process.env.PI_APP_DEV_RELOAD_MARKERS === "1";
 
@@ -73,13 +109,73 @@ function subscribeIpc<T>(channel: string, listener: (payload: T) => void): () =>
   };
 }
 
+const pendingDraftFlushHandlers = new Set<() => Promise<void>>();
+ipcRenderer.on(desktopIpc.flushPendingComposerDraft, (_event, requestId: number) => {
+  // Always acknowledge, even with no handler, so main never waits out its bound needlessly.
+  void Promise.allSettled([...pendingDraftFlushHandlers].map((handler) => handler()))
+    .then(() => ipcRenderer.invoke(desktopIpc.pendingComposerDraftFlushed, requestId))
+    .catch((error: unknown) => {
+      console.error("[preload] pending draft flush acknowledgement failed", error);
+    });
+});
+
+const appCommands = createDesktopCommandSubscription();
+ipcRenderer.on(desktopIpc.appCommand, (_event, command: PiDesktopCommand) => {
+  appCommands.deliver(command);
+});
+
 contextBridge.exposeInMainWorld("piApp", {
   platform: process.platform,
+  drawsWindowControls: process.argv.includes(drawWindowControlsArgument),
   versions: process.versions,
   ping: () => ipcRenderer.invoke(desktopIpc.ping) as Promise<string>,
   getState: () => ipcRenderer.invoke(desktopIpc.stateRequest) as Promise<DesktopAppState>,
-  onStateChanged: (listener: (state: DesktopAppState) => void) => {
-    const handle = (_event: Electron.IpcRendererEvent, state: DesktopAppState) => {
+  getTaskWorkbenchTemplate: (target: SessionRef) =>
+    ipcRenderer.invoke(
+      desktopIpc.getTaskWorkbenchTemplate,
+      target,
+    ) as Promise<TaskWorkbenchTemplate | null>,
+  saveTaskWorkbenchTemplate: (input: SaveTaskWorkbenchTemplateInput) =>
+    ipcRenderer.invoke(desktopIpc.saveTaskWorkbenchTemplate, input) as Promise<void>,
+  listExtensionViews: (target: SessionRef) =>
+    ipcRenderer.invoke(desktopIpc.listExtensionViews, target) as Promise<
+      readonly DesktopExtensionViewInfo[]
+    >,
+  openExtensionView: (input: OpenExtensionViewInput) =>
+    ipcRenderer.invoke(desktopIpc.openExtensionView, input) as Promise<ExtensionViewConnection>,
+  sendExtensionViewMessage: (input: ExtensionViewMessage) =>
+    ipcRenderer.invoke(desktopIpc.sendExtensionViewMessage, input) as Promise<void>,
+  closeExtensionView: (connectionId: string) =>
+    ipcRenderer.invoke(desktopIpc.closeExtensionView, connectionId) as Promise<void>,
+  onExtensionViewMessage: (listener: (event: ExtensionViewMessage) => void) =>
+    subscribeIpc(desktopIpc.extensionViewMessage, listener),
+  onExtensionViewCatalogChanged: (listener: (event: ExtensionViewCatalogChange) => void) =>
+    subscribeIpc(desktopIpc.extensionViewCatalogChanged, listener),
+  onExtensionViewOpenFile: (listener: (event: ExtensionViewOpenFile) => void) =>
+    subscribeIpc(desktopIpc.extensionViewOpenFile, listener),
+  runExtensionAction: (request: ExtensionActionRequest) =>
+    ipcRenderer.invoke(
+      desktopIpc.runExtensionAction,
+      request,
+    ) as Promise<ExtensionActionEffect | null>,
+  getTurnChanges: (input: TurnChangesInput) =>
+    ipcRenderer.invoke(desktopIpc.getTurnChanges, input) as Promise<TurnChangesResult>,
+  getReview: (input: GetReviewInput) =>
+    ipcRenderer.invoke(desktopIpc.getReview, input) as Promise<ReviewResult>,
+  getReviewFile: (input: ReviewFileInput) =>
+    ipcRenderer.invoke(desktopIpc.getReviewFile, input) as Promise<ReviewFileResult>,
+  setReviewFileReviewed: (input: SetReviewFileReviewedInput) =>
+    ipcRenderer.invoke(
+      desktopIpc.setReviewFileReviewed,
+      input,
+    ) as Promise<SetReviewFileReviewedResult>,
+  changeReviewFileStage: (input: ChangeReviewFileStageInput) =>
+    ipcRenderer.invoke(
+      desktopIpc.changeReviewFileStage,
+      input,
+    ) as Promise<ChangeReviewFileStageResult>,
+  onStateChanged: (listener: PiDesktopStateListener) => {
+    const handle = (_event: Electron.IpcRendererEvent, state: PiDesktopStatePush) => {
       listener(state);
     };
     ipcRenderer.on(desktopIpc.stateChanged, handle);
@@ -91,10 +187,10 @@ contextBridge.exposeInMainWorld("piApp", {
     ipcRenderer.invoke(
       desktopIpc.selectedTranscriptRequest,
     ) as Promise<SelectedTranscriptRecord | null>,
-  onSelectedTranscriptChanged: (listener: (payload: SelectedTranscriptRecord | null) => void) => {
+  onSelectedTranscriptChanged: (listener: PiDesktopSelectedTranscriptListener) => {
     const handle = (
       _event: Electron.IpcRendererEvent,
-      payload: SelectedTranscriptRecord | null,
+      payload: Parameters<PiDesktopSelectedTranscriptListener>[0],
     ) => {
       listener(payload);
     };
@@ -103,15 +199,17 @@ contextBridge.exposeInMainWorld("piApp", {
       ipcRenderer.removeListener(desktopIpc.selectedTranscriptChanged, handle);
     };
   },
-  onCommand: (listener: (command: PiDesktopCommand) => void) => {
-    const handle = (_event: Electron.IpcRendererEvent, command: PiDesktopCommand) => {
-      listener(command);
+  resendSelectedTranscript: () => ipcRenderer.send(desktopIpc.selectedTranscriptResend),
+  onExtensionUiChanged: (listener: (update: SessionExtensionUiUpdate) => void) => {
+    const handle = (_event: Electron.IpcRendererEvent, update: SessionExtensionUiUpdate) => {
+      listener(update);
     };
-    ipcRenderer.on(desktopIpc.appCommand, handle);
+    ipcRenderer.on(desktopIpc.extensionUiChanged, handle);
     return () => {
-      ipcRenderer.removeListener(desktopIpc.appCommand, handle);
+      ipcRenderer.removeListener(desktopIpc.extensionUiChanged, handle);
     };
   },
+  onCommand: (listener: (command: PiDesktopCommand) => void) => appCommands.subscribe(listener),
   onWorkspacePicked: (listener: (workspaceId: string) => void) => {
     const handle = (_event: Electron.IpcRendererEvent, workspaceId: string) => {
       listener(workspaceId);
@@ -121,9 +219,9 @@ contextBridge.exposeInMainWorld("piApp", {
       ipcRenderer.removeListener(desktopIpc.workspacePicked, handle);
     };
   },
-  onClipboardImagePasted: (listener: (attachment: ComposerImageAttachment) => void) => {
-    const handle = (_event: Electron.IpcRendererEvent, attachment: ComposerImageAttachment) => {
-      listener(attachment);
+  onClipboardImagePasted: (listener: (result: ClipboardImageRead) => void) => {
+    const handle = (_event: Electron.IpcRendererEvent, result: ClipboardImageRead) => {
+      listener(result);
     };
     ipcRenderer.on(desktopIpc.clipboardImagePasted, handle);
     return () => {
@@ -133,10 +231,6 @@ contextBridge.exposeInMainWorld("piApp", {
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   addWorkspacePath: (workspacePath: string) =>
     ipcRenderer.invoke(desktopIpc.addWorkspacePath, workspacePath) as Promise<DesktopAppState>,
-  discoverPiProjects: () =>
-    ipcRenderer.invoke(desktopIpc.discoverPiProjects) as Promise<
-      readonly DiscoveredPiProject[]
-    >,
   pickWorkspace: () => ipcRenderer.invoke(desktopIpc.pickWorkspace) as Promise<DesktopAppState>,
   selectWorkspace: (workspaceId: string) =>
     ipcRenderer.invoke(desktopIpc.selectWorkspace, workspaceId) as Promise<DesktopAppState>,
@@ -157,14 +251,15 @@ contextBridge.exposeInMainWorld("piApp", {
     ) as Promise<DesktopAppState>,
   openWorkspaceInFinder: (workspaceId: string) =>
     ipcRenderer.invoke(desktopIpc.openWorkspaceInFinder, workspaceId) as Promise<void>,
-  listAvailableEditors: (force?: boolean) =>
-    ipcRenderer.invoke(desktopIpc.listAvailableEditors, force === true) as Promise<
-      readonly EditorDescriptor[]
-    >,
+  listEditors: () => ipcRenderer.invoke(desktopIpc.listEditors) as Promise<DesktopEditorList>,
+  setPreferredEditor: (editorId: string) =>
+    ipcRenderer.invoke(desktopIpc.setPreferredEditor, editorId) as Promise<DesktopEditorList>,
   openWorkspaceInEditor: (workspaceId: string, editorId: string) =>
-    ipcRenderer.invoke(desktopIpc.openWorkspaceInEditor, workspaceId, editorId) as Promise<void>,
-  openPiProjectInEditor: (folderPath: string, editorId: string) =>
-    ipcRenderer.invoke(desktopIpc.openPiProjectInEditor, folderPath, editorId) as Promise<void>,
+    ipcRenderer.invoke(
+      desktopIpc.openWorkspaceInEditor,
+      workspaceId,
+      editorId,
+    ) as Promise<DesktopEditorList>,
   createWorktree: (input: CreateWorktreeInput) =>
     ipcRenderer.invoke(desktopIpc.createWorktree, input) as Promise<DesktopAppState>,
   removeWorktree: (input: RemoveWorktreeInput) =>
@@ -197,12 +292,22 @@ contextBridge.exposeInMainWorld("piApp", {
     ipcRenderer.invoke(desktopIpc.sendChildThreadFollowUp, input) as Promise<DesktopAppState>,
   setChildSupervisionLoop: (input: SetChildSupervisionLoopInput) =>
     ipcRenderer.invoke(desktopIpc.setChildSupervisionLoop, input) as Promise<DesktopAppState>,
+  createScheduledTask: (input: CreateScheduledTaskInput) =>
+    ipcRenderer.invoke(desktopIpc.createScheduledTask, input) as Promise<DesktopAppState>,
+  updateScheduledTask: (id: string, patch: UpdateScheduledTaskInput) =>
+    ipcRenderer.invoke(desktopIpc.updateScheduledTask, id, patch) as Promise<DesktopAppState>,
+  deleteScheduledTask: (id: string) =>
+    ipcRenderer.invoke(desktopIpc.deleteScheduledTask, id) as Promise<DesktopAppState>,
+  beginScheduledTaskInterview: () =>
+    ipcRenderer.invoke(desktopIpc.beginScheduledTaskInterview) as Promise<DesktopAppState>,
   cancelCurrentRun: () =>
     ipcRenderer.invoke(desktopIpc.cancelCurrentRun) as Promise<DesktopAppState>,
   setActiveView: (view: AppView) =>
     ipcRenderer.invoke(desktopIpc.setActiveView, view) as Promise<DesktopAppState>,
   setSidebarCollapsed: (collapsed: boolean) =>
     ipcRenderer.invoke(desktopIpc.setSidebarCollapsed, collapsed) as Promise<DesktopAppState>,
+  setThreadGrouping: (grouping: ThreadGrouping) =>
+    ipcRenderer.invoke(desktopIpc.setThreadGrouping, grouping) as Promise<DesktopAppState>,
   setWorkspaceCollapsed: (workspaceId: string, collapsed: boolean) =>
     ipcRenderer.invoke(
       desktopIpc.setWorkspaceCollapsed,
@@ -312,6 +417,31 @@ contextBridge.exposeInMainWorld("piApp", {
       filePath,
       enabled,
     ) as Promise<DesktopAppState>,
+  listMcpServers: (workspaceId: string) =>
+    ipcRenderer.invoke(desktopIpc.listMcpServers, workspaceId) as Promise<McpServersSnapshot>,
+  addMcpServer: (workspaceId: string, server: NewMcpServerInput) =>
+    ipcRenderer.invoke(desktopIpc.addMcpServer, workspaceId, server) as Promise<DesktopAppState>,
+  removeMcpServer: (workspaceId: string, name: string) =>
+    ipcRenderer.invoke(desktopIpc.removeMcpServer, workspaceId, name) as Promise<DesktopAppState>,
+  setMcpServerEnabled: (
+    workspaceId: string,
+    scope: McpServerScope,
+    name: string,
+    enabled: boolean,
+  ) =>
+    ipcRenderer.invoke(
+      desktopIpc.setMcpServerEnabled,
+      workspaceId,
+      scope,
+      name,
+      enabled,
+    ) as Promise<DesktopAppState>,
+  setCodemodeAlwaysOn: (workspaceId: string, alwaysOn: boolean) =>
+    ipcRenderer.invoke(
+      desktopIpc.setCodemodeAlwaysOn,
+      workspaceId,
+      alwaysOn,
+    ) as Promise<DesktopAppState>,
   respondToHostUiRequest: (workspaceId: string, sessionId: string, response: HostUiResponse) =>
     ipcRenderer.invoke(
       desktopIpc.respondToHostUiRequest,
@@ -331,29 +461,29 @@ contextBridge.exposeInMainWorld("piApp", {
     ) as Promise<DesktopAppState>,
   setEnableTransparency: (enabled: boolean) =>
     ipcRenderer.invoke(desktopIpc.setEnableTransparency, enabled) as Promise<DesktopAppState>,
+  setThemePresetId: (presetId: ThemePresetId) =>
+    ipcRenderer.invoke(desktopIpc.setThemePresetId, presetId) as Promise<DesktopAppState>,
   setBackgroundImageSettings: (patch: Partial<BackgroundImageSettings>) =>
-    ipcRenderer.invoke(
-      desktopIpc.setBackgroundImageSettings,
-      patch,
-    ) as Promise<DesktopAppState>,
+    ipcRenderer.invoke(desktopIpc.setBackgroundImageSettings, patch) as Promise<DesktopAppState>,
   pickBackgroundImageFile: () =>
     ipcRenderer.invoke(desktopIpc.pickBackgroundImageFile) as Promise<BackgroundImagePickResult>,
   readPickedBackgroundImage: (token: string) =>
-    ipcRenderer.invoke(desktopIpc.readPickedBackgroundImage, token) as Promise<
-      PickedBackgroundImage | null
-    >,
+    ipcRenderer.invoke(
+      desktopIpc.readPickedBackgroundImage,
+      token,
+    ) as Promise<PickedBackgroundImage | null>,
   saveCompressedBackgroundImage: (token: string, data: string) =>
-    ipcRenderer.invoke(desktopIpc.saveCompressedBackgroundImage, token, data) as Promise<
-      DesktopAppState
-    >,
+    ipcRenderer.invoke(
+      desktopIpc.saveCompressedBackgroundImage,
+      token,
+      data,
+    ) as Promise<DesktopAppState>,
   clearBackgroundImageFile: () =>
     ipcRenderer.invoke(desktopIpc.clearBackgroundImageFile) as Promise<DesktopAppState>,
   readBackgroundImageSource: () =>
     ipcRenderer.invoke(
       desktopIpc.readBackgroundImageSource,
     ) as Promise<BackgroundImageSourcePayload | null>,
-  setThemePresetId: (presetId: ThemePresetId) =>
-    ipcRenderer.invoke(desktopIpc.setThemePresetId, presetId) as Promise<DesktopAppState>,
   ensureTerminalPanel: (
     workspaceId: string,
     terminalScopeId: string,
@@ -404,6 +534,10 @@ contextBridge.exposeInMainWorld("piApp", {
     ipcRenderer.send(desktopIpc.terminalSetFocused, focused);
     return Promise.resolve();
   },
+  setSidePanelFocused: (focused: boolean) => {
+    ipcRenderer.send(desktopIpc.sidePanelSetFocused, focused);
+    return Promise.resolve();
+  },
   onTerminalData: (listener: (event: TerminalDataEvent) => void) =>
     subscribeIpc(desktopIpc.terminalData, listener),
   onTerminalExit: (listener: (event: TerminalExitEvent) => void) =>
@@ -435,7 +569,7 @@ contextBridge.exposeInMainWorld("piApp", {
   pickComposerAttachments: () =>
     ipcRenderer.invoke(desktopIpc.pickComposerAttachments) as Promise<DesktopAppState>,
   readClipboardImage: () =>
-    ipcRenderer.sendSync(desktopIpc.readClipboardImage) as ComposerImageAttachment | null,
+    ipcRenderer.sendSync(desktopIpc.readClipboardImage) as ClipboardImageRead,
   addComposerAttachments: (attachments: readonly ComposerAttachment[]) =>
     ipcRenderer.invoke(desktopIpc.addComposerAttachments, attachments) as Promise<DesktopAppState>,
   removeComposerAttachment: (attachmentId: string) =>
@@ -461,8 +595,20 @@ contextBridge.exposeInMainWorld("piApp", {
       desktopIpc.steerQueuedComposerMessage,
       messageId,
     ) as Promise<DesktopAppState>,
-  updateComposerDraft: (composerDraft: string) =>
-    ipcRenderer.invoke(desktopIpc.updateComposerDraft, composerDraft) as Promise<DesktopAppState>,
+  persistComposerDraft: (input: { readonly target: SessionRef; readonly draft: string }) =>
+    ipcRenderer.invoke(desktopIpc.persistComposerDraft, input) as Promise<void>,
+  updateComposerDraft: (composerDraft: string, target: SessionRef) =>
+    ipcRenderer.invoke(
+      desktopIpc.updateComposerDraft,
+      composerDraft,
+      target,
+    ) as Promise<DesktopAppState>,
+  onPendingComposerDraftFlush: (handler: () => Promise<void>) => {
+    pendingDraftFlushHandlers.add(handler);
+    return () => {
+      pendingDraftFlushHandlers.delete(handler);
+    };
+  },
   submitComposer: (text: string, options?: { readonly deliverAs?: "steer" | "followUp" }) =>
     ipcRenderer.invoke(desktopIpc.submitComposer, text, options) as Promise<DesktopAppState>,
   getSessionTree: (target: WorkspaceSessionTarget) =>
@@ -484,6 +630,8 @@ contextBridge.exposeInMainWorld("piApp", {
       workspaceId,
       filePath,
     ) as Promise<WorkspaceFilePreview>,
+  revealWorkspaceFile: (workspaceId: string, filePath: string) =>
+    ipcRenderer.invoke(desktopIpc.revealWorkspaceFile, workspaceId, filePath) as Promise<void>,
   getChangedFiles: (workspaceId: string) =>
     ipcRenderer.invoke(desktopIpc.getChangedFiles, workspaceId) as Promise<ChangedFilesResult>,
   getFileDiff: (workspaceId: string, filePath: string) =>
@@ -496,6 +644,8 @@ contextBridge.exposeInMainWorld("piApp", {
       stagingSourcePath,
     ) as Promise<void>,
   toggleWindowMaximize: () => ipcRenderer.invoke(desktopIpc.toggleWindowMaximize) as Promise<void>,
+  minimizeWindow: () => ipcRenderer.send(desktopIpc.minimizeWindow),
+  closeWindow: () => ipcRenderer.send(desktopIpc.closeWindow),
   openExternal: (url: string) => ipcRenderer.invoke(desktopIpc.openExternal, url) as Promise<void>,
   getThemeMode: () =>
     ipcRenderer.invoke(desktopIpc.getThemeMode) as Promise<"system" | "light" | "dark">,
@@ -503,8 +653,7 @@ contextBridge.exposeInMainWorld("piApp", {
     ipcRenderer.invoke(desktopIpc.getResolvedTheme) as Promise<"light" | "dark">,
   setThemeMode: (mode: "system" | "light" | "dark") =>
     ipcRenderer.invoke(desktopIpc.setThemeMode, mode) as Promise<DesktopAppState>,
-  setLocalePreference: (preference: LocalePreference) =>
-    ipcRenderer.invoke(desktopIpc.setLocalePreference, preference) as Promise<DesktopAppState>,
+  onWindowFocused: (listener: () => void) => subscribeIpc(desktopIpc.windowFocused, listener),
   onThemeChanged: (callback: (theme: "light" | "dark") => void) => {
     const handler = (_event: Electron.IpcRendererEvent, theme: "light" | "dark") => callback(theme);
     ipcRenderer.on(desktopIpc.themeChanged, handler);
@@ -512,4 +661,5 @@ contextBridge.exposeInMainWorld("piApp", {
       ipcRenderer.removeListener(desktopIpc.themeChanged, handler);
     };
   },
-});
+  relaunchApplication: () => ipcRenderer.invoke(desktopIpc.relaunchApplication) as Promise<void>,
+} satisfies PiDesktopApi);

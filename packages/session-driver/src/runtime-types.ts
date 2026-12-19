@@ -24,6 +24,14 @@ export interface RuntimeProviderRecord {
   readonly apiKeySetupSupported: boolean;
 }
 
+/**
+ * Where pi's `enabledModels` scope puts a model: `all` when the setting is unset, `listed` when
+ * only its own `provider/model` entry enables it, `matched` when another entry enables it (a glob,
+ * bare id, fuzzy name or `:thinking` suffix), so removing its own entry cannot turn it off, and
+ * `off` when no entry enables it.
+ */
+export type RuntimeModelScope = "all" | "listed" | "matched" | "off";
+
 export interface RuntimeModelRecord {
   readonly providerId: string;
   readonly providerName: string;
@@ -33,6 +41,7 @@ export interface RuntimeModelRecord {
   readonly authType: RuntimeAuthType;
   readonly reasoning: boolean;
   readonly supportsImages: boolean;
+  readonly scope: RuntimeModelScope;
 }
 
 export interface RuntimeSkillRecord {
@@ -41,6 +50,7 @@ export interface RuntimeSkillRecord {
   readonly filePath: string;
   readonly baseDir: string;
   readonly source: string;
+  readonly scope: RuntimeSourceScope;
   readonly enabled: boolean;
   readonly disableModelInvocation: boolean;
   readonly slashCommand: string;
@@ -52,6 +62,23 @@ export interface RuntimeExtensionDiagnostic {
   readonly path?: string;
 }
 
+/** A flag an extension registered with `pi.registerFlag`, set per session like `pi --name value`. */
+export interface RuntimeExtensionFlag {
+  readonly name: string;
+  readonly description?: string;
+  readonly type: "boolean" | "string";
+  readonly default?: boolean | string;
+}
+
+/** A tool an extension registered: the name the model calls and the label it gave for UIs. */
+export interface RuntimeExtensionTool {
+  readonly name: string;
+  /** Empty when the extension gave none. */
+  readonly label: string;
+  /** It replaces one of pi's own tools (read, bash, edit, ...), which keep pi-gui's handling. */
+  readonly replacesPiTool: boolean;
+}
+
 export interface RuntimeExtensionRecord {
   readonly path: string;
   readonly displayName: string;
@@ -59,8 +86,9 @@ export interface RuntimeExtensionRecord {
   readonly enabled: boolean;
   readonly sourceInfo: RuntimeSourceInfo;
   readonly commands: readonly string[];
-  readonly tools: readonly string[];
+  readonly tools: readonly RuntimeExtensionTool[];
   readonly flags: readonly string[];
+  readonly flagDetails: readonly RuntimeExtensionFlag[];
   readonly shortcuts: readonly string[];
   readonly diagnostics: readonly RuntimeExtensionDiagnostic[];
 }
@@ -161,6 +189,12 @@ export interface RuntimeResourceDriver {
     workspace: WorkspaceRef,
     patterns: readonly string[],
   ): Promise<RuntimeSnapshot>;
+  /** Re-resolves each model's scope against `patterns` instead of the workspace's own setting. */
+  scopeModels(
+    workspace: WorkspaceRef,
+    models: readonly RuntimeModelRecord[],
+    patterns: readonly string[],
+  ): Promise<readonly RuntimeModelRecord[]>;
   setSkillEnabled(
     workspace: WorkspaceRef,
     filePath: string,

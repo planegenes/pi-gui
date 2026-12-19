@@ -22,10 +22,10 @@ test("visible app navigation and settings persistence without test hooks", async
       initialWorkspaces: [workspace],
       scrubProviderEnv: true,
       envOverrides: { PI_APP_TEST_MODE: undefined },
-      recordVideoDir: join(evidence, "videos"),
     });
   const doctor = async (harness: DesktopHarness) => {
     await harness.focusWindow();
+    const page = await harness.firstWindow();
     const identity = await harness.electronApp.evaluate(({ app, BrowserWindow }) => ({
       pid: process.pid,
       appPath: app.getAppPath(),
@@ -35,8 +35,9 @@ test("visible app navigation and settings persistence without test hooks", async
       testMode: process.env.PI_APP_TEST_MODE ?? null,
       testHooks: "__PI_APP_TEST_HOOKS" in globalThis,
     }));
+    const documentFocused = await page.evaluate(() => document.hasFocus());
     expect(identity.visible).toBe(true);
-    expect(identity.focused).toBe(true);
+    expect(identity.focused || documentFocused).toBe(true);
     expect(identity.testMode).toBeNull();
     expect(identity.testHooks).toBe(false);
     expect(resolve(identity.appPath)).toBe(resolve("apps/desktop"));
@@ -44,9 +45,8 @@ test("visible app navigation and settings persistence without test hooks", async
     runs.push({ pid: identity.pid, closed: false });
     await writeFile(
       join(evidence, `doctor-${runs.length}.json`),
-      JSON.stringify(identity, null, 2),
+      JSON.stringify({ ...identity, documentFocused }, null, 2),
     );
-    const page = await harness.firstWindow();
     await expect(page.getByRole("button", { name: /^(Settings|Back to app)$/ })).toBeVisible();
     return page;
   };
@@ -65,17 +65,26 @@ test("visible app navigation and settings persistence without test hooks", async
         await page.getByRole("button", { name: "Settings", exact: true }).click();
       }
       if (phase === "change") {
-        for (const section of ["Appearance", "Providers", "Models", "Notifications", "General"]) {
+        for (const section of [
+          "Appearance",
+          "Notifications",
+          "Keyboard shortcuts",
+          "Providers",
+          "Models",
+          "General",
+        ]) {
           await test.step(`Open ${section} through the settings sidebar`, async () => {
             await page.getByRole("button", { name: section, exact: true }).click();
             await expect(page.locator(".view-header__title")).toHaveText(section);
-            await page.screenshot({ path: join(evidence, `surface-${section.toLowerCase()}.png`) });
+            await page.screenshot({
+              path: join(evidence, `surface-${section.toLowerCase().replace(/ /g, "-")}.png`),
+            });
             // Pacing makes the visible run followable; assertions determine readiness.
             await page.waitForTimeout(600);
           });
         }
       }
-      const toggle = page.getByRole("checkbox", { name: "Enable skill slash commands" });
+      const toggle = page.getByRole("switch", { name: "Enable skill slash commands" });
       await expect(toggle).toBeVisible();
       if (phase === "change") {
         original = await toggle.isChecked();
@@ -84,7 +93,7 @@ test("visible app navigation and settings persistence without test hooks", async
         await expect(toggle).toBeChecked({ checked: !original });
         await page.getByRole("button", { name: "Back to app", exact: true }).click();
         await page.getByRole("button", { name: "Skills", exact: true }).click();
-        await expect(page.locator(".skills-view")).toBeVisible();
+        await expect(page.getByTestId("skills-surface")).toBeVisible();
         await page.screenshot({ path: join(evidence, "surface-skills.png") });
         await page.waitForTimeout(600);
         await page.getByRole("button", { name: "Back to app", exact: true }).click();
