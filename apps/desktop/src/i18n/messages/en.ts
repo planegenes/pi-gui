@@ -375,6 +375,8 @@ export const en = {
   "appearance.webLinkLabel": "Background image web link",
   "appearance.compressFailed": "That image could not be compressed.",
   "appearance.compressStale": "That image is no longer waiting to be compressed. Choose it again.",
+  "appearance.webLinkInvalid": "Enter a full http:// or https:// link.",
+  "appearance.removeImage": "Remove",
 } as const;
 
 export type MessageKey = keyof typeof en;
