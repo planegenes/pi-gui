@@ -45,6 +45,7 @@ import { deriveModelOnboardingState } from "../features/settings/model-onboardin
 import type { SettingsSection } from "../features/settings/settings-view";
 import { SecondarySurfaces } from "./secondary-surfaces";
 import { BackgroundImageLayer, useShellBackgroundImage } from "./background-image-layer";
+import { PromptRail } from "../features/conversation/prompt-rail";
 import { NewThreadView } from "../features/threads/new-thread-view";
 import {
   buildThreadSidebarModel,
@@ -979,7 +980,7 @@ export default function App() {
     );
   }
 
-  const shellClassName = `shell${snapshot.sidebarCollapsed ? " shell--sidebar-collapsed" : ""}`;
+  const shellClassName = `shell shell--${api?.platform ?? "unknown"}${snapshot.sidebarCollapsed ? " shell--sidebar-collapsed" : ""}`;
 
   return (
     <div className={shellClassName}>
@@ -1001,7 +1002,7 @@ export default function App() {
           threadSidebarModel={threadSidebarModel ?? buildThreadSidebarModel(snapshot)}
           threadShortcutOrderRef={threadShortcutOrderRef}
           threadGrouping={snapshot.threadGrouping}
-          collapsedWorkspaceIds={snapshot.collapsedWorkspaceIds}
+          collapsedWorkspaces={snapshot.collapsedWorkspaces}
           linkedWorktreeByWorkspaceId={linkedWorktreeByWorkspaceId}
           wsMenu={wsMenu}
           threadMenu={threadMenu}
@@ -1423,6 +1424,10 @@ export default function App() {
           </Workbench>
         ) : null}
       </main>
+      <PromptRail
+        transcript={activeTranscript}
+        onSelect={(messageId) => viewport.scrollToRowId(messageId)}
+      />
       <SidebarDrawerBackdrop drawer={sidebarDrawer} />
       {scheduledEditor ? (
         <ScheduledTaskEditor

@@ -16,6 +16,91 @@
   background: var(--window);
 }
 
+/*
+ * Prompt rail: the shell's third column (right of the main column), so it lines
+ * up with the left sidebar instead of scrolling with the transcript. `:has` keeps
+ * the column tied to whether the rail actually rendered.
+ */
+.shell:has(.prompt-rail) {
+  grid-template-columns: auto minmax(0, 1fr) var(--prompt-rail-width, 220px);
+}
+
+/* With the sidebar folded away the rail keeps its column, the left one drops. */
+.shell--sidebar-collapsed:has(.prompt-rail) {
+  grid-template-columns: minmax(0, 1fr) var(--prompt-rail-width, 220px);
+}
+
+.prompt-rail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border-left: 1px solid var(--border-default);
+  background: var(--main);
+}
+
+.prompt-rail__title {
+  padding: 12px 14px 6px;
+  color: var(--muted-soft);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+}
+
+.prompt-rail__list {
+  display: grid;
+  gap: 2px;
+  min-height: 0;
+  margin: 0;
+  padding: 0 8px 12px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.prompt-rail__item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.prompt-rail__item:hover {
+  background: var(--overlay-hover);
+}
+
+.prompt-rail__index {
+  color: var(--muted-soft);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.prompt-rail__text {
+  overflow: hidden;
+  color: var(--muted-strong);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/*
+ * The titlebar toggle clears the macOS traffic lights, which occupy the left
+ * ~70px. Windows keeps its native title bar, so nothing sits there and the
+ * toggle belongs at the edge; the collapsed main column follows the same
+ * variable through --titlebar-collapsed-main-padding-left.
+ */
+.shell--win32 {
+  --titlebar-toggle-left: var(--space-3);
+}
+
 .shell--loading {
   grid-template-columns: 1fr;
   place-items: center;
@@ -1041,4 +1126,165 @@
 /* Transparency mode re-enables the sidebar backdrop blur in dark. */
 .enable-transparency.dark .sidebar {
   backdrop-filter: var(--glass-blur) var(--glass-saturation);
+}
+
+/* ---- pi history (folders pi recorded but this window has not opened) ----- */
+
+.pi-history {
+  display: grid;
+  gap: 4px;
+  min-height: 0;
+  padding: 0 4px 8px;
+}
+
+.pi-history__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pi-history__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  color: var(--muted-soft);
+  font-size: 11px;
+  font-weight: 620;
+  letter-spacing: 0.04em;
+}
+
+.pi-history__toggle:hover {
+  background: var(--overlay-hover);
+}
+
+.pi-history__chevron {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  transition: transform var(--motion-base) var(--ease-out);
+}
+
+.pi-history__toggle[aria-expanded="true"] .pi-history__chevron {
+  transform: rotate(0deg);
+}
+
+.pi-history__toggle:not([aria-expanded="true"]) .pi-history__chevron {
+  transform: rotate(-90deg);
+}
+
+.pi-history__count {
+  color: var(--muted-soft);
+}
+
+.pi-history__refresh {
+  width: 26px;
+  height: 26px;
+}
+
+.pi-history__list {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.pi-history__status {
+  margin: 0;
+  padding: 6px 8px;
+  color: var(--muted-soft);
+  font-size: 12px;
+}
+
+.pi-history__row {
+  display: grid;
+}
+
+.pi-history__item {
+  display: grid;
+  gap: 1px;
+  padding: 6px 8px;
+  border-radius: var(--radius-lg);
+  text-align: left;
+}
+
+.pi-history__item:hover {
+  background: var(--overlay-hover);
+}
+
+.pi-history__item-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-strong);
+  font-size: 13px;
+  font-weight: 470;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pi-history__item-meta {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-soft);
+  font-size: 11px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prompt-rail__resize-handle {
+  position: absolute;
+  left: -3px;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.prompt-rail__resize-handle::after,
+.row-resize-handle::after {
+  content: "";
+  position: absolute;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+
+.prompt-rail__resize-handle::after {
+  inset: 0 2px;
+}
+
+.prompt-rail__resize-handle:hover::after,
+.prompt-rail__resize-handle[data-resizing="true"]::after,
+.row-resize-handle:hover::after,
+.row-resize-handle[data-resizing="true"]::after {
+  opacity: 0.7;
+}
+
+.row-resize-handle {
+  position: relative;
+  height: 6px;
+  margin: -3px 8px 0;
+  cursor: ns-resize;
+  z-index: 1;
+}
+
+.row-resize-handle::after {
+  inset: 2px 0;
+}
+
+.pi-history__context-menu {
+  position: fixed;
+  z-index: 1000;
+  right: auto;
+  width: max-content;
+  min-width: min(240px, calc(100vw - 8px));
+  max-width: min(320px, calc(100vw - 8px));
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
 }

@@ -304,3 +304,31 @@ test("a malformed layout map is dropped without blocking saved UI state", () => 
   expect(restored.composerDraft).toBe("must survive");
   expect(restored.taskWorkbenchTemplatesBySession).toEqual({});
 });
+
+test("a profile written by the pre-merge fork still restores instead of aborting", () => {
+  // The fork persisted a fold map and a locale preference that this codebase does
+  // not use; an unknown field used to fail validation, which aborted startup and
+  // blocked persistence for the whole profile.
+  const restored = decodePersistedUiState({
+    version: 18,
+    composerDraft: "must survive",
+    collapsedWorkspaces: { "/repo-a": true, "/repo-b": false },
+    localePreference: "zh-CN",
+  });
+  expect(restored.composerDraft).toBe("must survive");
+  expect(restored.collapsedWorkspaces).toEqual({ "/repo-a": true, "/repo-b": false });
+});
+
+test("the fold map wins over the legacy collapsed-id list", () => {
+  const restored = decodePersistedUiState({
+    version: 19,
+    collapsedWorkspaceIds: ["/repo-c"],
+    collapsedWorkspaces: { "/repo-a": false },
+  });
+  expect(restored.collapsedWorkspaces).toEqual({ "/repo-a": false });
+});
+
+test("a legacy collapsed-id list still folds those groups", () => {
+  const restored = decodePersistedUiState({ version: 18, collapsedWorkspaceIds: ["/repo-c"] });
+  expect(restored.collapsedWorkspaces).toEqual({ "/repo-c": true });
+});

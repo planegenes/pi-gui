@@ -41,6 +41,7 @@ import type {
   BackgroundImageSettings,
   BackgroundImageSourcePayload,
 } from "../contracts/background-image";
+import type { DiscoverPiProjectsResult } from "@pi-gui/session-driver/types";
 import type { SaveTaskWorkbenchTemplateInput, TaskWorkbenchTemplate } from "../contracts/workbench";
 import type {
   TurnChangesInput,
@@ -251,7 +252,10 @@ contextBridge.exposeInMainWorld("piApp", {
     ) as Promise<DesktopAppState>,
   openWorkspaceInFinder: (workspaceId: string) =>
     ipcRenderer.invoke(desktopIpc.openWorkspaceInFinder, workspaceId) as Promise<void>,
-  listEditors: () => ipcRenderer.invoke(desktopIpc.listEditors) as Promise<DesktopEditorList>,
+  listEditors: (force?: boolean) =>
+    ipcRenderer.invoke(desktopIpc.listEditors, force) as Promise<DesktopEditorList>,
+  openDiscoveredProject: (path: string, editorId?: string) =>
+    ipcRenderer.invoke(desktopIpc.openDiscoveredProject, path, editorId) as Promise<void>,
   setPreferredEditor: (editorId: string) =>
     ipcRenderer.invoke(desktopIpc.setPreferredEditor, editorId) as Promise<DesktopEditorList>,
   openWorkspaceInEditor: (workspaceId: string, editorId: string) =>
@@ -480,6 +484,8 @@ contextBridge.exposeInMainWorld("piApp", {
     ) as Promise<DesktopAppState>,
   clearBackgroundImageFile: () =>
     ipcRenderer.invoke(desktopIpc.clearBackgroundImageFile) as Promise<DesktopAppState>,
+  discoverPiProjects: () =>
+    ipcRenderer.invoke(desktopIpc.discoverPiProjects) as Promise<DiscoverPiProjectsResult>,
   readBackgroundImageSource: () =>
     ipcRenderer.invoke(
       desktopIpc.readBackgroundImageSource,

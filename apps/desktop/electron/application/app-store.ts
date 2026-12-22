@@ -101,6 +101,7 @@ import {
   type BackgroundImageSettings,
 } from "../../contracts/background-image";
 import type { BackgroundImageSourcePayload } from "../../contracts/ipc";
+import type { DiscoverPiProjectsResult } from "@pi-gui/session-driver/types";
 import { AttachmentStore } from "../persistence/attachment-store";
 import {
   BackgroundImageFileStore,
@@ -994,9 +995,32 @@ export class DesktopAppStore {
     return this.workspaceOwner.selectSession(target);
   }
 
+  /** The sidebar group a workspace belongs to; worktrees nest under their root. */
+  private workspaceGroupId(workspaceId: string): string {
+    const workspace = this.state.workspaces.find((entry) => entry.id === workspaceId);
+    return workspace?.rootWorkspaceId || workspaceId;
+  }
+
+  /**
+   * Selecting a session opens its folder group, so the row the user just chose is
+   * on screen. Folding is the default, so this is the only way a hidden row can
+   * become visible without a click on the folder.
+   */
+  private revealWorkspaceGroup(workspaceId: string): void {
+    const groupId = this.workspaceGroupId(workspaceId);
+    if ((this.state.collapsedWorkspaces[groupId] ?? true) === false) {
+      return;
+    }
+    this.state = {
+      ...this.state,
+      collapsedWorkspaces: { ...this.state.collapsedWorkspaces, [groupId]: false },
+    };
+  }
+
   async selectSessionFast(target: WorkspaceSessionTarget): Promise<DesktopAppState> {
     await this.initialize();
     const sessionRef = toSessionRef(target);
+    this.revealWorkspaceGroup(target.workspaceId);
     if (!this.sessionFromState(sessionRef)) {
       return this.withErrorHandling(async () =>
         this.refreshState({
@@ -1269,6 +1293,9 @@ export class DesktopAppStore {
   }
 
   async createSession(input: CreateSessionInput): Promise<DesktopAppState> {
+    await this.initialize();
+    // Creating a thread selects it, and the row has to be on screen once it does.
+    this.revealWorkspaceGroup(input.workspaceId);
     return this.workspaceOwner.createSession(input);
   }
 
@@ -1417,15 +1444,17 @@ export class DesktopAppStore {
 
   async setWorkspaceCollapsed(workspaceId: string, collapsed: boolean): Promise<DesktopAppState> {
     await this.initialize();
-    const collapsedWorkspaceIds = new Set(this.state.collapsedWorkspaceIds);
-    if (collapsedWorkspaceIds.has(workspaceId) === collapsed) {
+    const collapsedWorkspaces = { ...this.state.collapsedWorkspaces };
+    if ((collapsedWorkspaces[workspaceId] ?? true) === collapsed) {
       return structuredClone(this.state);
     }
-    if (collapsed) collapsedWorkspaceIds.add(workspaceId);
-    else collapsedWorkspaceIds.delete(workspaceId);
+    // A group is collapsed unless the map says otherwise, so dropping the entry is
+    // enough to fold it again.
+    if (collapsed) delete collapsedWorkspaces[workspaceId];
+    else collapsedWorkspaces[workspaceId] = false;
     this.state = {
       ...this.state,
-      collapsedWorkspaceIds: [...collapsedWorkspaceIds],
+      collapsedWorkspaces,
       lastError: undefined,
       revision: this.state.revision + 1,
     };
@@ -1578,6 +1607,12 @@ export class DesktopAppStore {
       console.error("[app-store] background image copy cleanup failed", error);
     });
     return this.emit();
+  }
+
+  /** Project folders pi has been used in; read-only, so deleted folders still list. */
+  async discoverPiProjects(): Promise<DiscoverPiProjectsResult> {
+    await this.initialize();
+    return this.driver.discoverPiProjects();
   }
 
   async readBackgroundImageSource(): Promise<BackgroundImageSourcePayload | null> {
@@ -2399,7 +2434,7 @@ export class DesktopAppStore {
       themePresetId: persisted.themePresetId ?? this.state.themePresetId,
       sidebarCollapsed: persisted.sidebarCollapsed ?? this.state.sidebarCollapsed,
       threadGrouping: persisted.threadGrouping ?? "time",
-      collapsedWorkspaceIds: persisted.collapsedWorkspaceIds ?? [],
+      collapsedWorkspaces: persisted.collapsedWorkspaces ?? {},
       enableTransparency: persisted.enableTransparency ?? this.state.enableTransparency,
       backgroundImage: persisted.backgroundImage ?? this.state.backgroundImage,
       ...this.orchestrationChildrenState(persisted.orchestrationChildren ?? []),
@@ -2446,6 +2481,11 @@ export class DesktopAppStore {
       persisted.extensionCommandCompatibilityByWorkspace,
     )) {
       this.extensionCommandCompatibilityByWorkspace.set(workspaceId, records);
+    }
+    // Reopening on a restored selection shows the row it selects: reveal its
+    // folder group, since a group without an entry is folded by default.
+    if (this.state.selectedWorkspaceId && this.state.selectedSessionId) {
+      this.revealWorkspaceGroup(this.state.selectedWorkspaceId);
     }
   }
 
@@ -2704,8 +2744,8 @@ export class DesktopAppStore {
         pinnedAtBySession: mapToRecord(this.sessionState.pinnedAtBySession),
         pinnedSessionOrder,
         workspaceOrder: this.state.workspaceOrder,
-        collapsedWorkspaceIds: this.state.collapsedWorkspaceIds.filter((id) =>
-          liveWorkspaceIds.has(id),
+        collapsedWorkspaces: Object.fromEntries(
+          Object.entries(this.state.collapsedWorkspaces).filter(([id]) => liveWorkspaceIds.has(id)),
         ),
         modelSettingsScopeMode: this.state.modelSettingsScopeMode,
         globalModelSettings,
@@ -4262,8 +4302,10 @@ export class DesktopAppStore {
       themePresetId: this.state.themePresetId,
       sidebarCollapsed: this.state.sidebarCollapsed || undefined,
       threadGrouping: this.state.threadGrouping,
-      collapsedWorkspaceIds:
-        this.state.collapsedWorkspaceIds.length > 0 ? this.state.collapsedWorkspaceIds : undefined,
+      collapsedWorkspaces:
+        Object.keys(this.state.collapsedWorkspaces).length > 0
+          ? this.state.collapsedWorkspaces
+          : undefined,
       enableTransparency: this.state.enableTransparency,
       backgroundImage: this.state.backgroundImage,
       orchestrationChildren: orchestration.toPersistedOrchestrationChildren(

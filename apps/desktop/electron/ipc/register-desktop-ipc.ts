@@ -75,6 +75,7 @@ import {
   expectExtensionActionRequest,
 } from "./request-validation";
 import { runExtensionAction, type AppOperationHost } from "../extensions/app-operations";
+import { normalizeProjectKey } from "@pi-gui/pi-sdk-driver";
 
 type StateOwner = Pick<
   DesktopAppStore,
@@ -92,6 +93,7 @@ type StateOwner = Pick<
   | "setBackgroundImageFileFromBytes"
   | "clearBackgroundImageFile"
   | "readBackgroundImageSource"
+  | "discoverPiProjects"
 >;
 
 type WorkspaceOwner = Pick<
@@ -425,6 +427,10 @@ export function registerDesktopIpc({
   ipcMain.handle(desktopIpc.clearBackgroundImageFile, (event) =>
     run(event, () => owners.state.clearBackgroundImageFile()),
   );
+  ipcMain.handle(desktopIpc.discoverPiProjects, (event) => {
+    windows.windowForSender(event.sender);
+    return owners.state.discoverPiProjects();
+  });
   ipcMain.handle(desktopIpc.readBackgroundImageSource, (event) => {
     windows.windowForSender(event.sender);
     return owners.state.readBackgroundImageSource();
@@ -484,10 +490,31 @@ export function registerDesktopIpc({
   ipcMain.handle(desktopIpc.openWorkspaceInFinder, async (event, rawWorkspaceId: unknown) => {
     await shell.openPath(requireWorkspacePath(event, rawWorkspaceId));
   });
-  ipcMain.handle(desktopIpc.listEditors, (event) => {
+  ipcMain.handle(desktopIpc.listEditors, (event, force: unknown) => {
     windows.windowForSender(event.sender);
-    return capabilities.editors.list();
+    if (force !== undefined && typeof force !== "boolean") {
+      throw new TypeError("force must be a boolean");
+    }
+    return capabilities.editors.list(force === true);
   });
+  ipcMain.handle(
+    desktopIpc.openDiscoveredProject,
+    async (event, rawPath: unknown, rawEditor: unknown) => {
+      windows.windowForSender(event.sender);
+      const requestedPath = expectNonEmptyString(rawPath, "projectPath");
+      const discovered = await owners.state.discoverPiProjects();
+      const key = normalizeProjectKey;
+      const project = discovered.projects.find((entry) => key(entry.path) === key(requestedPath));
+      if (!project)
+        throw new Error("The project is no longer in pi history. Rescan and try again.");
+      if (rawEditor !== undefined) {
+        await capabilities.editors.open(project.path, expectNonEmptyString(rawEditor, "editorId"));
+      } else {
+        const error = await shell.openPath(project.path);
+        if (error) throw new Error(error);
+      }
+    },
+  );
   ipcMain.handle(desktopIpc.setPreferredEditor, (event, rawEditorId: unknown) => {
     windows.windowForSender(event.sender);
     return capabilities.editors.select(expectNonEmptyString(rawEditorId, "editorId"));

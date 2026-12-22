@@ -1,7 +1,11 @@
 import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import type { AppView, WorkspaceRecord, WorktreeRecord } from "../../contracts/desktop-state";
 import { getSidePanelToggleShortcutLabel, type PiDesktopApi } from "../../contracts/ipc";
-import { SidePanelIcon } from "../ui/icons";
+import { FullWidthIcon, PromptRailIcon, SidePanelIcon } from "../ui/icons";
+import { useTranscriptWidth } from "../features/conversation/use-transcript-width";
+import { usePromptRailVisible } from "../features/conversation/prompt-rail";
+import { setPromptRailVisible } from "../features/conversation/prompt-rail-store";
+import { useTranslation } from "../i18n";
 
 interface TopbarProps {
   readonly activeView: AppView;
@@ -38,6 +42,16 @@ export function Topbar({
       console.error("[renderer] toggleWindowMaximize failed", error);
     });
   };
+  const { wide: transcriptWide, toggle: toggleTranscriptWidth } = useTranscriptWidth();
+  const promptRailVisible = usePromptRailVisible();
+  const { t } = useTranslation();
+  const promptRailLabel = promptRailVisible
+    ? t("topbar.hidePromptNavigation")
+    : t("topbar.showPromptNavigation");
+  const transcriptWidthLabel = transcriptWide
+    ? t("topbar.fitTranscript")
+    : t("topbar.stretchTranscript");
+
   const checkoutLabel =
     selectedWorkspace?.kind === "worktree"
       ? (selectedWorktree?.name ?? selectedWorkspace.branchName ?? selectedWorkspace.name)
@@ -74,6 +88,36 @@ export function Topbar({
       <div className="topbar__actions">
         {children}
         {editorControl}
+        <div className="shortcut-tooltip-wrap topbar__tooltip-wrap">
+          <button
+            type="button"
+            aria-label={promptRailLabel}
+            aria-pressed={promptRailVisible}
+            data-testid="prompt-rail-toggle"
+            className={`icon-button topbar__icon${promptRailVisible ? " icon-button--active" : ""}`}
+            onClick={() => setPromptRailVisible(!promptRailVisible)}
+          >
+            <PromptRailIcon />
+          </button>
+          <span className="shortcut-tooltip topbar__tooltip" role="tooltip">
+            <span>{promptRailLabel}</span>
+          </span>
+        </div>
+        <div className="shortcut-tooltip-wrap topbar__tooltip-wrap">
+          <button
+            type="button"
+            aria-label={transcriptWidthLabel}
+            aria-pressed={transcriptWide}
+            data-testid="transcript-width-toggle"
+            className={`icon-button topbar__icon${transcriptWide ? " icon-button--active" : ""}`}
+            onClick={toggleTranscriptWidth}
+          >
+            <FullWidthIcon />
+          </button>
+          <span className="shortcut-tooltip topbar__tooltip" role="tooltip">
+            <span>{transcriptWidthLabel}</span>
+          </span>
+        </div>
         {!panelVisible ? (
           <div className="shortcut-tooltip-wrap topbar__tooltip-wrap">
             <button

@@ -54,7 +54,7 @@ export interface PersistedUiState {
   readonly appGlobalModelSettings?: ModelSettingsSnapshot;
   readonly sidebarCollapsed?: boolean;
   readonly threadGrouping?: ThreadGrouping;
-  readonly collapsedWorkspaceIds?: readonly string[];
+  readonly collapsedWorkspaces?: Readonly<Record<string, boolean>>;
   readonly allowMultiple?: boolean;
   readonly enableTransparency?: boolean;
   readonly backgroundImage?: BackgroundImageSettings;
@@ -92,6 +92,12 @@ export async function readPersistedUiState(
 
 export function decodePersistedUiState(parsed: unknown): LegacyPersistedUiState {
   const candidate = validateUiState(parsed);
+  if (candidate.localePreference !== undefined) {
+    // The fork kept the locale in ui-state; the renderer owns it now
+    // (localStorage `pi-gui:locale`), so the legacy value is dropped instead of
+    // failing the whole file.
+    console.warn("[app-store] dropped legacy ui-state localePreference");
+  }
 
   return {
     version: toPersistedVersion(candidate.version),
@@ -131,7 +137,7 @@ export function decodePersistedUiState(parsed: unknown): LegacyPersistedUiState 
     threadGrouping: isThreadGrouping(candidate.threadGrouping)
       ? candidate.threadGrouping
       : undefined,
-    collapsedWorkspaceIds: toStringArray(candidate.collapsedWorkspaceIds),
+    collapsedWorkspaces: decodeCollapsedWorkspaces(candidate),
     allowMultiple:
       typeof candidate.allowMultiple === "boolean" ? candidate.allowMultiple : undefined,
     enableTransparency:
@@ -168,6 +174,34 @@ export async function writePersistedUiState(
       );
     },
   });
+}
+
+/**
+ * Fold state is a map of workspace id to an explicit override; an absent id is
+ * collapsed. Three shapes have to survive an upgrade:
+ *  - the current map (`collapsedWorkspaces: { id: false }`),
+ *  - the fork's map (`true` = explicitly folded),
+ *  - the array this codebase wrote before (`collapsedWorkspaceIds: [id]`).
+ */
+function decodeCollapsedWorkspaces(
+  candidate: Record<string, unknown>,
+): Record<string, boolean> | undefined {
+  const mapped = objectRecord(candidate.collapsedWorkspaces);
+  if (mapped) {
+    const entries = Object.entries(mapped)
+      .filter(([groupId, collapsed]) => groupId.length > 0 && typeof collapsed === "boolean")
+      .map(([groupId, collapsed]) => [groupId, collapsed as boolean] as const);
+    if (entries.length > 0 || Object.keys(mapped).length === 0) {
+      return Object.fromEntries(entries);
+    }
+  }
+  const ids = toStringArray(candidate.collapsedWorkspaceIds);
+  if (ids === undefined || ids.length === 0) {
+    return undefined;
+  }
+  return Object.fromEntries(
+    ids.filter((groupId) => groupId.length > 0).map((groupId) => [groupId, true]),
+  );
 }
 
 /** Layouts are per-task conveniences: one bad layout must not block the rest of saved UI state. */
@@ -237,6 +271,12 @@ function validateUiState(value: unknown): Record<string, unknown> {
       "orchestrationChildren",
       "composerAttachmentsBySession",
       "transcripts",
+      // Legacy fork fields: reading a profile written by the pre-merge fork must
+      // not abort startup (an unknown field used to block persistence entirely).
+      // collapsedWorkspaces is migrated by decodeCollapsedWorkspaceIds below and
+      // localePreference has no successor here (the renderer owns the locale).
+      "collapsedWorkspaces",
+      "localePreference",
     ],
     "ui-state",
   );
@@ -280,9 +320,18 @@ function validateUiState(value: unknown): Record<string, unknown> {
     "pinnedSessionOrder",
     "workspaceOrder",
     "disabledBuiltinExtensions",
+    // Legacy shape this codebase wrote before the fold map.
     "collapsedWorkspaceIds",
   ])
     optional(root, key, strings);
+  if (root.collapsedWorkspaces !== undefined) {
+    const folds = objectRecord(root.collapsedWorkspaces) ?? fail("collapsedWorkspaces");
+    for (const [groupId, collapsed] of Object.entries(folds)) {
+      if (!groupId || typeof collapsed !== "boolean") {
+        fail(`collapsedWorkspaces.${groupId}`);
+      }
+    }
+  }
   for (const key of ["sidebarCollapsed", "allowMultiple", "enableTransparency"])
     optional(root, key, boolean);
   if (root.backgroundImage !== undefined) {

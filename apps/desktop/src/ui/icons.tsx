@@ -732,3 +732,47 @@ export function MinusIcon() {
     </Icon>
   );
 }
+
+/** Two edges with arrows pointing out: the transcript fills its column. */
+export function PromptRailIcon() {
+  return (
+    <Icon>
+      <rect
+        height="11.8"
+        rx="2.2"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        width="13.2"
+        x="3.4"
+        y="4.1"
+      />
+      <path d="M12.6 4.2v11.6" stroke="currentColor" strokeWidth="1.35" />
+      <path
+        d="M13.75 7.4h1.55M13.75 10h1.55M13.75 12.6h1.55"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="1.2"
+      />
+    </Icon>
+  );
+}
+
+export function FullWidthIcon() {
+  return (
+    <Icon>
+      <path
+        d="M3.6 4.8v10.4M16.4 4.8v10.4"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="1.35"
+      />
+      <path
+        d="M7 10h6M8.9 8.2 7 10l1.9 1.8M11.1 8.2 13 10l-1.9 1.8"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.3"
+      />
+    </Icon>
+  );
+}

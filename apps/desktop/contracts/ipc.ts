@@ -6,6 +6,7 @@ import type {
   ExtensionViewMessage,
   ExtensionViewCatalogChange,
 } from "./extension-views";
+import type { DiscoverPiProjectsResult } from "@pi-gui/session-driver/types";
 import type { RuntimeSettingsSnapshot } from "@pi-gui/session-driver/runtime-types";
 import type { ExtensionActionEffect, ExtensionActionRequest } from "./extension-actions";
 import type {
@@ -167,6 +168,7 @@ export const desktopIpc = {
   reorderPinnedSessions: "pi-gui:reorder-pinned-sessions",
   openWorkspaceInFinder: "pi-gui:open-workspace-in-finder",
   listEditors: "pi-gui:list-editors",
+  openDiscoveredProject: "pi-gui:open-discovered-project",
   setPreferredEditor: "pi-gui:set-preferred-editor",
   openWorkspaceInEditor: "pi-gui:open-workspace-in-editor",
   createWorktree: "pi-gui:create-worktree",
@@ -276,6 +278,7 @@ export const desktopIpc = {
   saveCompressedBackgroundImage: "pi-gui:save-compressed-background-image",
   clearBackgroundImageFile: "pi-gui:clear-background-image-file",
   readBackgroundImageSource: "pi-gui:read-background-image-source",
+  discoverPiProjects: "pi-gui:discover-pi-projects",
   themeChanged: "pi-gui:theme-changed",
   windowFocused: "pi-gui:window-focused",
   ping: "app:ping",
@@ -783,7 +786,7 @@ export interface PiDesktopApi {
   reorderWorkspaces(workspaceOrder: readonly string[]): Promise<DesktopAppState>;
   reorderPinnedSessions(pinnedSessionOrder: readonly string[]): Promise<DesktopAppState>;
   openWorkspaceInFinder(workspaceId: string): Promise<void>;
-  listEditors(): Promise<DesktopEditorList>;
+  listEditors(force?: boolean): Promise<DesktopEditorList>;
   setPreferredEditor(editorId: string): Promise<DesktopEditorList>;
   openWorkspaceInEditor(workspaceId: string, editorId: string): Promise<DesktopEditorList>;
   createWorktree(input: CreateWorktreeInput): Promise<DesktopAppState>;
@@ -885,6 +888,9 @@ export interface PiDesktopApi {
   saveCompressedBackgroundImage(token: string, data: string): Promise<DesktopAppState>;
   clearBackgroundImageFile(): Promise<DesktopAppState>;
   readBackgroundImageSource(): Promise<BackgroundImageSourcePayload | null>;
+  discoverPiProjects(): Promise<DiscoverPiProjectsResult>;
+  /** Only paths returned by the latest discovery scan may be opened. */
+  openDiscoveredProject(path: string, editorId?: string): Promise<void>;
   ensureTerminalPanel(
     workspaceId: string,
     terminalScopeId: string,
