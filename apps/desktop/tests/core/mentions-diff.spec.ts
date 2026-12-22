@@ -95,7 +95,7 @@ test("toggles the diff panel from the keyboard shortcut and renders changed file
     await expect(topbarActions.getByLabel("Toggle terminal")).toHaveCount(0);
     await expect(topbarActions.getByLabel("Toggle review")).toHaveCount(0);
     await expect(topbarActions.getByLabel("Toggle files")).toHaveCount(0);
-    await expect(topbarActions.getByLabel(/prompt navigation/i)).toHaveCount(0);
+    await expect(topbarActions.getByLabel(/prompt navigation/i)).toHaveCount(1);
     await expect(topbarActions.getByLabel(/Evidence|Workbench|Open folder/i)).toHaveCount(0);
 
     // A task without a saved layout starts with the side workspace closed.

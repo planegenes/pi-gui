@@ -60,7 +60,7 @@ import {
 } from "../../../contracts/ipc";
 import { formatRelativeTime } from "../../lib/string-utils";
 import { PiHistorySection } from "./pi-history-section";
-import { ProjectEditorActions } from "./project-editor-actions";
+import { useProjectEditors } from "./use-project-editors";
 import { useTranslation } from "../../i18n";
 import { PaneResizeHandle, type PaneWidthBounds } from "../../ui/pane-resize-handle";
 import { usePersistedPaneWidth } from "../../ui/use-persisted-pane-width";
@@ -838,6 +838,7 @@ function WorkspaceFolderContent(
   const history =
     threads && !collapsed ? threadHistoryPreview(threads, historyExpanded) : undefined;
 
+  const { editors, busy: refreshingEditors, refresh: refreshEditors } = useProjectEditors(api);
   const workspaceActive =
     workspace.id === selectedWorkspace?.id || workspace.id === selectedWorkspace?.rootWorkspaceId;
   const linkedWorktree = linkedWorktreeByWorkspaceId.get(workspace.id);
@@ -874,22 +875,70 @@ function WorkspaceFolderContent(
           <span className="workspace-row__name">{workspace.name}</span>
         </button>
         <span className="workspace-row__actions">
-          <ProjectEditorActions
-            api={api}
-            label={t("sidebar.workspace.actionsFor", { name: workspace.name })}
-            menuItemPrefix="sidebar.workspace.openInEditor"
-            openFolderLabel="sidebar.workspace.openFolder"
-            refreshLabel="sidebar.workspace.refreshEditors"
-            refreshingLabel="sidebar.workspace.refreshingEditors"
-            open={(editorId) => api.openWorkspaceInEditor(workspace.id, editorId)}
-            onOpenFolder={() => api.openWorkspaceInFinder(workspace.id)}
-            trigger={<MoreIcon />}
-            extraItems={
-              <>
+          <span
+            className="workspace-row__menu-wrap"
+            ref={wsMenu.workspaceMenuId === workspace.id ? wsMenu.workspaceMenuWrapRef : undefined}
+          >
+            <button
+              aria-label={t("sidebar.workspace.moreActions")}
+              aria-haspopup="menu"
+              aria-expanded={wsMenu.workspaceMenuId === workspace.id}
+              className="icon-button workspace-row__menu-button"
+              type="button"
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                wsMenu.openWorkspaceMenu(workspace.id);
+              }}
+            >
+              <MoreIcon />
+            </button>
+            {wsMenu.workspaceMenuId === workspace.id ? (
+              <div className="workspace-menu">
+                {editors.map((editor) => (
+                  <button
+                    className="workspace-menu__item"
+                    key={editor.id}
+                    type="button"
+                    onClick={(event) =>
+                      wsMenu.runWorkspaceMenuAction(event, () => {
+                        void api
+                          .openWorkspaceInEditor(workspace.id, editor.id)
+                          .catch((error: unknown) => {
+                            console.error("[renderer] openWorkspaceInEditor failed", error);
+                          });
+                      })
+                    }
+                  >
+                    {t("sidebar.workspace.openInEditor", { name: editor.label })}
+                  </button>
+                ))}
+                <button
+                  className="workspace-menu__item"
+                  disabled={refreshingEditors}
+                  type="button"
+                  onClick={refreshEditors}
+                >
+                  {refreshingEditors
+                    ? t("sidebar.workspace.refreshingEditors")
+                    : t("sidebar.workspace.refreshEditors")}
+                </button>
                 <div className="workspace-menu__divider" role="separator" />
+                <button
+                  className="workspace-menu__item"
+                  type="button"
+                  onClick={(event) =>
+                    wsMenu.runWorkspaceMenuAction(event, () => {
+                      void api.openWorkspaceInFinder(workspace.id).catch((error: unknown) => {
+                        console.error("[renderer] openWorkspaceInFinder failed", error);
+                      });
+                    })
+                  }
+                >
+                  {t("sidebar.workspace.openFolder")}
+                </button>
                 {linkedWorktree ? (
                   <button
-                    role="menuitem"
                     className="workspace-menu__item workspace-menu__item--danger"
                     type="button"
                     onClick={(event) =>
@@ -905,7 +954,6 @@ function WorkspaceFolderContent(
                   </button>
                 ) : (
                   <button
-                    role="menuitem"
                     className="workspace-menu__item"
                     type="button"
                     onClick={(event) =>
@@ -918,7 +966,6 @@ function WorkspaceFolderContent(
                   </button>
                 )}
                 <button
-                  role="menuitem"
                   className="workspace-menu__item"
                   type="button"
                   onClick={(event) =>
@@ -928,7 +975,6 @@ function WorkspaceFolderContent(
                   {t("sidebar.workspace.rename")}
                 </button>
                 <button
-                  role="menuitem"
                   className="workspace-menu__item workspace-menu__item--danger"
                   type="button"
                   onClick={(event) =>
@@ -937,9 +983,9 @@ function WorkspaceFolderContent(
                 >
                   {t("sidebar.workspace.remove")}
                 </button>
-              </>
-            }
-          />
+              </div>
+            ) : null}
+          </span>
           {onNewThread ? (
             <button
               aria-label={`New thread in ${workspace.name}`}

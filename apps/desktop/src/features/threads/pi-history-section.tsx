@@ -5,7 +5,7 @@ import { ChevronDownIcon, RefreshIcon } from "../../ui/icons";
 import { RowResizeHandle } from "../../ui/row-resize-handle";
 import { usePersistedPaneWidth } from "../../ui/use-persisted-pane-width";
 import { useTranslation, type Translate } from "../../i18n";
-import { ProjectEditorActions } from "./project-editor-actions";
+import { DiscoveredProjectMenu } from "./project-editor-actions";
 
 /** Let the session catalog settle before pi's store is read. */
 const SCAN_DELAY_MS = 1_200;
@@ -100,15 +100,11 @@ export function PiHistorySection({
               <p className="pi-history__status">{t("sidebar.history.empty")}</p>
             ) : null}
             {projects.map((project) => (
-              <ProjectEditorActions
+              <DiscoveredProjectMenu
                 key={project.path}
                 api={api}
                 label={t("sidebar.history.actionsFor", { name: project.name })}
-                menuItemPrefix="sidebar.history.openInEditor"
-                openFolderLabel="sidebar.history.openFolder"
-                refreshLabel="sidebar.workspace.refreshEditors"
-                refreshingLabel="sidebar.workspace.refreshingEditors"
-                open={(editorId) => api.openDiscoveredProject(project.path, editorId)}
+                openInEditor={(editorId) => api.openDiscoveredProject(project.path, editorId)}
                 onOpenFolder={() => api.openDiscoveredProject(project.path)}
               >
                 <button
@@ -120,7 +116,7 @@ export function PiHistorySection({
                   <span className="pi-history__item-name">{project.name}</span>
                   <span className="pi-history__item-meta">{projectMeta(project, t)}</span>
                 </button>
-              </ProjectEditorActions>
+              </DiscoveredProjectMenu>
             ))}
           </div>
         </>
