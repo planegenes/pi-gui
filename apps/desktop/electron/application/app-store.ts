@@ -995,9 +995,32 @@ export class DesktopAppStore {
     return this.workspaceOwner.selectSession(target);
   }
 
+  /** The sidebar group a workspace belongs to; worktrees nest under their root. */
+  private workspaceGroupId(workspaceId: string): string {
+    const workspace = this.state.workspaces.find((entry) => entry.id === workspaceId);
+    return workspace?.rootWorkspaceId || workspaceId;
+  }
+
+  /**
+   * Selecting a session opens its folder group, so the row the user just chose is
+   * on screen. Folding is the default, so this is the only way a hidden row can
+   * become visible without a click on the folder.
+   */
+  private revealWorkspaceGroup(workspaceId: string): void {
+    const groupId = this.workspaceGroupId(workspaceId);
+    if ((this.state.collapsedWorkspaces[groupId] ?? true) === false) {
+      return;
+    }
+    this.state = {
+      ...this.state,
+      collapsedWorkspaces: { ...this.state.collapsedWorkspaces, [groupId]: false },
+    };
+  }
+
   async selectSessionFast(target: WorkspaceSessionTarget): Promise<DesktopAppState> {
     await this.initialize();
     const sessionRef = toSessionRef(target);
+    this.revealWorkspaceGroup(target.workspaceId);
     if (!this.sessionFromState(sessionRef)) {
       return this.withErrorHandling(async () =>
         this.refreshState({
@@ -1270,6 +1293,9 @@ export class DesktopAppStore {
   }
 
   async createSession(input: CreateSessionInput): Promise<DesktopAppState> {
+    await this.initialize();
+    // Creating a thread selects it, and the row has to be on screen once it does.
+    this.revealWorkspaceGroup(input.workspaceId);
     return this.workspaceOwner.createSession(input);
   }
 
@@ -2455,6 +2481,11 @@ export class DesktopAppStore {
       persisted.extensionCommandCompatibilityByWorkspace,
     )) {
       this.extensionCommandCompatibilityByWorkspace.set(workspaceId, records);
+    }
+    // Reopening on a restored selection shows the row it selects: reveal its
+    // folder group, since a group without an entry is folded by default.
+    if (this.state.selectedWorkspaceId && this.state.selectedSessionId) {
+      this.revealWorkspaceGroup(this.state.selectedWorkspaceId);
     }
   }
 

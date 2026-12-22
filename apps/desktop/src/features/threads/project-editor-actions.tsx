@@ -202,8 +202,11 @@ export function ProjectEditorActions({
               {extraItems ? (
                 <div
                   onClickCapture={(event) => {
-                    if (event.target instanceof Element && event.target.closest("button"))
-                      setAnchor(undefined);
+                    if (event.target instanceof Element && event.target.closest("button")) {
+                      // Close after this dispatch: the item handlers run inside it
+                      // (and stopPropagation would hide a bubble-phase close).
+                      queueMicrotask(() => setAnchor(undefined));
+                    }
                   }}
                 >
                   {extraItems}

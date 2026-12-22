@@ -889,6 +889,7 @@ function WorkspaceFolderContent(
                 <div className="workspace-menu__divider" role="separator" />
                 {linkedWorktree ? (
                   <button
+                    role="menuitem"
                     className="workspace-menu__item workspace-menu__item--danger"
                     type="button"
                     onClick={(event) =>
@@ -904,6 +905,7 @@ function WorkspaceFolderContent(
                   </button>
                 ) : (
                   <button
+                    role="menuitem"
                     className="workspace-menu__item"
                     type="button"
                     onClick={(event) =>
@@ -916,6 +918,7 @@ function WorkspaceFolderContent(
                   </button>
                 )}
                 <button
+                  role="menuitem"
                   className="workspace-menu__item"
                   type="button"
                   onClick={(event) =>
@@ -925,6 +928,7 @@ function WorkspaceFolderContent(
                   {t("sidebar.workspace.rename")}
                 </button>
                 <button
+                  role="menuitem"
                   className="workspace-menu__item workspace-menu__item--danger"
                   type="button"
                   onClick={(event) =>

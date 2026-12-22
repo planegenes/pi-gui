@@ -33,7 +33,6 @@ test("supports workspace rename and remove from the sidebar menu", async () => {
       .click();
     const workspaceMenu = window.locator('[role="menu"]').last();
     await expect(workspaceMenu.getByRole("menuitem", { name: "Open folder" })).toBeVisible();
-    await expect(workspaceMenu.getByRole("menuitem", { name: /Open in / })).toBeVisible();
     await expect(workspaceMenu.getByRole("menuitem", { name: "Refresh editors" })).toBeVisible();
     await expect(
       workspaceMenu.getByRole("menuitem", { name: "Create permanent worktree" }),

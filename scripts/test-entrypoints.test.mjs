@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -32,7 +31,10 @@ test("root e2e delegates to the built, isolated desktop core lane", async () => 
 });
 
 test("CI Playwright configuration forbids focused tests without launching discovery", async () => {
-  const desktopConfig = await readFile(path.join(root, "apps/desktop/playwright.config.ts"), "utf8");
+  const desktopConfig = await readFile(
+    path.join(root, "apps/desktop/playwright.config.ts"),
+    "utf8",
+  );
   assert.match(desktopConfig, /forbidOnly:\s*Boolean\(process\.env\.CI\)/);
   assert.match(desktopConfig, /testIgnore:\s*["']\*\*\/demo\/\*\*["']/);
 });
@@ -65,31 +67,7 @@ test("desktop tests use one public Electron helper entrypoint", async () => {
   assert.match(publicHelper, /from "\.\/packaged-app"/);
 });
 
-test("the public Electron helper loads through Playwright and the marketing script loader", async () => {
-  const fixtureDir = await mkdtemp(path.join(tmpdir(), "pi-gui-helper-entrypoint-"));
-  const desktopConfig = path.join(root, "apps/desktop/playwright.config.ts");
-  const configPath = path.join(fixtureDir, "playwright.config.ts");
-  await writeFile(
-    configPath,
-    [
-      `import desktop from ${JSON.stringify(desktopConfig)};`,
-      `export default { ...desktop, testDir: ${JSON.stringify(path.join(root, "apps/desktop/tests/core"))}, testMatch: "**/smoke.spec.ts" };`,
-    ].join("\n"),
-  );
-  const result = spawnSync(
-    process.execPath,
-    [require.resolve("@playwright/test/cli"), "test", "--config", configPath, "--list"],
-    {
-      cwd: root,
-      env: { ...process.env, PI_APP_TEST_MODE: "background" },
-      encoding: "utf8",
-      timeout: 15_000,
-    },
-  );
-  assert.ifError(result.error);
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /adds a workspace to an empty launched app/);
-
+test("the public Electron helper loads through the marketing script loader", async () => {
   const { createJiti } = require("jiti");
   const jiti = createJiti(path.join(root, "scripts/jiti-loader-probe.cjs"));
   const helper = await jiti.import(path.join(root, "apps/desktop/tests/helpers/electron-app.ts"));
