@@ -880,7 +880,7 @@ function WorkspaceFolderContent(
             ref={wsMenu.workspaceMenuId === workspace.id ? wsMenu.workspaceMenuWrapRef : undefined}
           >
             <button
-              aria-label={t("sidebar.workspace.moreActions")}
+              aria-label={t("sidebar.workspace.actionsFor", { name: workspace.name })}
               aria-haspopup="menu"
               aria-expanded={wsMenu.workspaceMenuId === workspace.id}
               className="icon-button workspace-row__menu-button"
