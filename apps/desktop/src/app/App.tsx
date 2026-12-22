@@ -980,7 +980,7 @@ export default function App() {
     );
   }
 
-  const shellClassName = `shell${snapshot.sidebarCollapsed ? " shell--sidebar-collapsed" : ""}`;
+  const shellClassName = `shell shell--${api?.platform ?? "unknown"}${snapshot.sidebarCollapsed ? " shell--sidebar-collapsed" : ""}`;
 
   return (
     <div className={shellClassName}>

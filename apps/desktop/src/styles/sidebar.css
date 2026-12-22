@@ -91,6 +91,16 @@
   white-space: nowrap;
 }
 
+/*
+ * The titlebar toggle clears the macOS traffic lights, which occupy the left
+ * ~70px. Windows keeps its native title bar, so nothing sits there and the
+ * toggle belongs at the edge; the collapsed main column follows the same
+ * variable through --titlebar-collapsed-main-padding-left.
+ */
+.shell--win32 {
+  --titlebar-toggle-left: var(--space-3);
+}
+
 .shell--loading {
   grid-template-columns: 1fr;
   place-items: center;
