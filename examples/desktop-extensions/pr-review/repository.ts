@@ -1,10 +1,43 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import type { ReviewTarget } from "./contract";
 
 const execute = promisify(execFile);
 const SHA = /^[a-f0-9]{40,64}$/;
+
+/** One argument quoted for a cmd.exe `/c` command line; embedded quotes are stripped. */
+function quoteForCmd(value: string): string {
+  return `"${value.replace(/"/g, "")}"`;
+}
+
+/**
+ * Windows resolves a bare command name through PATHEXT (`gh` -> `gh.exe`/`gh.cmd`),
+ * which `execFile` does not do without a shell. Resolve it the same way `cmd` would
+ * but keep the arguments array (no shell interpolation) for `.exe` targets.
+ */
+function resolveExecutable(program: string): string {
+  if (process.platform !== "win32" || program.includes("/") || program.includes("\\")) {
+    return program;
+  }
+  const extensions = (process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WS;.MSC")
+    .split(";")
+    .map((extension) => extension.trim())
+    .filter(Boolean);
+  const directories = (process.env.PATH ?? "")
+    .split(";")
+    .map((directory) => directory.trim())
+    .filter(Boolean);
+  for (const directory of directories) {
+    for (const extension of extensions) {
+      const candidate = join(directory, `${program}${extension}`);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return program;
+}
 
 function text(value: unknown, name: string): string {
   if (typeof value !== "string" || !value || value.length > 4096)
@@ -32,7 +65,17 @@ export class ReviewRepository {
   private async run(program: string, args: string[], maxBuffer = 1024 * 1024): Promise<string> {
     this.signal.throwIfAborted();
     try {
-      const { stdout } = await execute(program, args, {
+      const executable = resolveExecutable(program);
+      // A `.cmd`/`.bat` shim is not a PE image, so cmd.exe has to run it. Node's
+      // own argument quoting escapes quotes with backslashes, which cmd does not
+      // understand, so pass the command line verbatim in cmd's documented
+      // double-quoted form: cmd /d /s /c ""<exe>" "<arg>" ...".
+      const isBatch = process.platform === "win32" && /\.(cmd|bat)$/i.test(executable);
+      const command = isBatch ? (process.env.ComSpec ?? "cmd.exe") : executable;
+      const commandArgs = isBatch
+        ? ["/d", "/s", "/c", `""${executable}" ${args.map(quoteForCmd).join(" ")}"`]
+        : args;
+      const { stdout } = await execute(command, commandArgs, {
         cwd: this.cwd,
         signal: this.signal,
         timeout: 20_000,
@@ -40,6 +83,8 @@ export class ReviewRepository {
         encoding: "utf8",
         // Reads must not take the index lock a concurrent git commit needs.
         env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+        windowsHide: true,
+        ...(isBatch ? { windowsVerbatimArguments: true } : {}),
       });
       return stdout;
     } catch (error) {

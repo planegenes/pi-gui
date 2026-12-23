@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { platform } from "node:os";
 import {
   GH_MISSING,
   type Checks,
@@ -75,9 +76,15 @@ async function run(
 ): Promise<string> {
   options.signal.throwIfAborted();
   return new Promise((resolve, reject) => {
+    const executable = options.gh ?? "gh";
+    const isBatchFile = platform() === "win32" && /\.(?:cmd|bat)$/i.test(executable);
+    const command = isBatchFile ? process.env.ComSpec || "cmd.exe" : executable;
+    const commandArgs = isBatchFile
+      ? ["/d", "/s", "/c", `""${executable}" ${args.map(quoteForCmd).join(" ")}"`]
+      : args;
     execFile(
-      options.gh ?? "gh",
-      args,
+      command,
+      commandArgs,
       {
         cwd: options.cwd,
         env: { ...options.env, GH_PROMPT_DISABLED: "1", NO_COLOR: "1", GIT_OPTIONAL_LOCKS: "0" },
@@ -85,6 +92,7 @@ async function run(
         timeout: TIMEOUT_MS,
         maxBuffer: MAX_OUTPUT,
         encoding: "utf8",
+        ...(isBatchFile ? { windowsVerbatimArguments: true } : {}),
       },
       (error, stdout, stderr) => {
         if (!error) {
@@ -123,6 +131,10 @@ const ITEM_COMMENTS = 5;
 const ITEM_COMMENT = 1_500;
 const ITEM_FILES = 100;
 const ITEM_MAX = 16_000;
+
+function quoteForCmd(value: string): string {
+  return `"${value.replaceAll('"', "")}"`;
+}
 
 /**
  * One issue or pull request as plain text for the model. Issue text is written by other
