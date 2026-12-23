@@ -138,8 +138,20 @@
   transform: none;
 }
 
-.topbar__sidebar-toggle {
-  flex: 0 0 auto;
+.sidebar-toggle {
+  -webkit-app-region: no-drag;
+  position: absolute;
+  top: 11px;
+  left: var(--titlebar-toggle-left);
+  z-index: 80;
+}
+
+.sidebar-toggle__button {
+  width: var(--titlebar-toggle-size);
+  height: var(--titlebar-toggle-size);
+  border-radius: var(--radius-lg);
+  color: var(--muted-soft);
+  background: var(--surface-overlay-muted);
 }
 
 /* Split "open in editor" control in the topbar actions: the detected editor's
