@@ -1,11 +1,40 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, open, rename, rm } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { dirname } from "node:path";
 
 /** Suffix of the transient files writeFileAtomic creates before renaming into place. */
 export const TMP_SUFFIX = ".tmp";
 
 let tmpCounter = 0;
+
+const WINDOWS_RENAME_RETRIES = 8;
+const WINDOWS_RENAME_RETRY_DELAY_MS = 10;
+
+function isTransientWindowsRenameError(error: unknown): boolean {
+  if (process.platform !== "win32" || typeof error !== "object" || error === null) return false;
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "EPERM" || code === "EBUSY";
+}
+
+async function renameIntoPlace(tmpPath: string, filePath: string): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(tmpPath, filePath);
+      return;
+    } catch (error) {
+      if (!isTransientWindowsRenameError(error) || attempt >= WINDOWS_RENAME_RETRIES) {
+        throw error;
+      }
+      // Windows refuses a replace while another writer (or a scanner/indexer)
+      // still holds the destination, so retry the same atomic rename after a
+      // short, jittered backoff. Never unlink the destination first: that would
+      // expose a missing-file window, which the whole helper exists to avoid.
+      const backoff = WINDOWS_RENAME_RETRY_DELAY_MS * (attempt + 1);
+      await delay(backoff + Math.floor(Math.random() * WINDOWS_RENAME_RETRY_DELAY_MS));
+    }
+  }
+}
 
 /**
  * Write `data` to `filePath` durably. A concurrent reader or a crash at any
@@ -38,7 +67,7 @@ export async function writeFileAtomic(filePath: string, data: string | Uint8Arra
   }
 
   try {
-    await rename(tmpPath, filePath);
+    await renameIntoPlace(tmpPath, filePath);
   } catch (error) {
     await rm(tmpPath, { force: true }).catch(() => {});
     throw error;
