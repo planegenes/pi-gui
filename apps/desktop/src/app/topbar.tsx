@@ -1,7 +1,7 @@
 import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import type { AppView, WorkspaceRecord, WorktreeRecord } from "../../contracts/desktop-state";
 import { getSidePanelToggleShortcutLabel, type PiDesktopApi } from "../../contracts/ipc";
-import { FullWidthIcon, PromptRailIcon, SidePanelIcon } from "../ui/icons";
+import { FullWidthIcon, PromptRailIcon, SidebarToggleIcon, SidePanelIcon } from "../ui/icons";
 import { useTranscriptWidth } from "../features/conversation/use-transcript-width";
 import { usePromptRailVisible } from "../features/conversation/prompt-rail";
 import { setPromptRailVisible } from "../features/conversation/prompt-rail-store";
@@ -17,6 +17,10 @@ interface TopbarProps {
   readonly api: PiDesktopApi;
   readonly panelAvailable: boolean;
   readonly panelVisible: boolean;
+  readonly sidebarCollapsed: boolean;
+  readonly sidebarToggleVisible: boolean;
+  readonly sidebarShortcutLabel: string;
+  readonly onToggleSidebar: () => void;
   /** Rendered in the actions cluster, next to the side-panel toggle. */
   readonly editorControl?: ReactNode;
   readonly onTogglePanel: () => void;
@@ -32,6 +36,10 @@ export function Topbar({
   api,
   panelAvailable,
   panelVisible,
+  sidebarCollapsed,
+  sidebarToggleVisible,
+  sidebarShortcutLabel,
+  onToggleSidebar,
   editorControl,
   onTogglePanel,
 }: TopbarProps) {
@@ -60,6 +68,24 @@ export function Topbar({
   return (
     <header className="topbar" data-testid="topbar" onDoubleClick={handleDoubleClick}>
       <div className="topbar__title">
+        {sidebarToggleVisible ? (
+          <div className="shortcut-tooltip-wrap topbar__tooltip-wrap">
+            <button
+              aria-label="Toggle sidebar"
+              aria-pressed={!sidebarCollapsed}
+              className="icon-button topbar__icon topbar__sidebar-toggle"
+              data-testid="sidebar-toggle"
+              type="button"
+              onClick={onToggleSidebar}
+            >
+              <SidebarToggleIcon />
+            </button>
+            <span className="shortcut-tooltip topbar__tooltip" role="tooltip">
+              <span>Toggle sidebar</span>
+              <kbd>{sidebarShortcutLabel}</kbd>
+            </span>
+          </div>
+        ) : null}
         <span
           className="topbar__workspace"
           title={checkoutLabel ? `${rootWorkspace?.name ?? ""} · ${checkoutLabel}` : undefined}

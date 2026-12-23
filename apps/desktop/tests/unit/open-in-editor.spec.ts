@@ -214,6 +214,34 @@ test("Windows detection finds the editors with known install paths", async () =>
   ]);
 });
 
+test("Windows detection finds JetBrains Toolbox installations with versioned folders", async () => {
+  const editors = await detectInstalledEditors(
+    host({
+      platform: "win32",
+      homeDir: "D:\\Users\\dev",
+      env: { LOCALAPPDATA: "D:\\Users\\dev\\AppData\\Local", PATH: "" },
+      listDirectory: (directory) => {
+        if (directory === "D:\\Users\\dev\\AppData\\Local\\JetBrains\\Toolbox\\apps\\IDEA") {
+          return ["ch-0"];
+        }
+        if (directory.endsWith("\\IDEA\\ch-0")) {
+          return ["241.15989.150"];
+        }
+        return [];
+      },
+      exists: (candidate) =>
+        candidate ===
+        "D:\\Users\\dev\\AppData\\Local\\JetBrains\\Toolbox\\apps\\IDEA\\ch-0\\241.15989.150\\bin\\idea64.exe",
+    }),
+  );
+  expect(ids(editors)).toEqual(["intellij"]);
+  expect(editors[0]?.launch).toEqual({
+    kind: "command",
+    commandPath:
+      "D:\\Users\\dev\\AppData\\Local\\JetBrains\\Toolbox\\apps\\IDEA\\ch-0\\241.15989.150\\bin\\idea64.exe",
+  });
+});
+
 test("Windows detection finds Android Studio's default Program Files install", async () => {
   const editors = await detectInstalledEditors(
     host({

@@ -89,6 +89,9 @@
   align-items: center;
   gap: 8px;
   min-width: max-content;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow: auto;
   padding: 6px 9px;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
@@ -135,20 +138,8 @@
   transform: none;
 }
 
-.sidebar-toggle {
-  -webkit-app-region: no-drag;
-  position: absolute;
-  top: 11px;
-  left: var(--titlebar-toggle-left);
-  z-index: 80;
-}
-
-.sidebar-toggle__button {
-  width: var(--titlebar-toggle-size);
-  height: var(--titlebar-toggle-size);
-  border-radius: var(--radius-lg);
-  color: var(--muted-soft);
-  background: var(--surface-overlay-muted);
+.topbar__sidebar-toggle {
+  flex: 0 0 auto;
 }
 
 /* Split "open in editor" control in the topbar actions: the detected editor's
@@ -302,7 +293,7 @@
 }
 
 .shell--sidebar-collapsed .topbar {
-  margin-left: var(--titlebar-collapsed-main-padding-left);
+  margin-left: 0;
   padding-left: 0;
 }
 

@@ -200,8 +200,12 @@ async function detectWindowsEditors(host: EditorDetectionHost): Promise<readonly
         const root = resolveWindowsInstallRoot(host, install.root);
         return root ? [pathApi.join(root, install.directory, install.executable)] : [];
       });
+      const toolboxCandidate = definition.windowsToolboxProduct
+        ? await findWindowsToolboxInstall(host, definition.windowsToolboxProduct)
+        : undefined;
       const commandPath =
         (await findFirst(installCandidates, host.exists)) ??
+        toolboxCandidate ??
         (await findFirstResult(definition.windowsCommands ?? [], (command) =>
           resolveWindowsCommand(host, `${command}.exe`),
         ));
@@ -242,6 +246,32 @@ async function findFirstResult(
 
 function isDefined<T>(value: T | undefined): value is T {
   return value !== undefined;
+}
+
+/** Find the newest installed JetBrains Toolbox build for a product. */
+async function findWindowsToolboxInstall(
+  host: EditorDetectionHost,
+  product: string,
+): Promise<string | undefined> {
+  const pathApi = path.win32;
+  const localAppData = host.env.LOCALAPPDATA ?? host.env.LocalAppData;
+  if (!localAppData) return undefined;
+  const productRoot = pathApi.join(localAppData, "JetBrains", "Toolbox", "apps", product);
+  const channels = await host.listDirectory(productRoot);
+  const candidates: string[] = [];
+  for (const channel of channels) {
+    const builds = await host.listDirectory(pathApi.join(productRoot, channel));
+    const executable =
+      product === "WebStorm"
+        ? "webstorm64.exe"
+        : product === "PyCharm"
+          ? "pycharm64.exe"
+          : "idea64.exe";
+    for (const build of builds) {
+      candidates.push(pathApi.join(productRoot, channel, build, "bin", executable));
+    }
+  }
+  return findFirst(candidates, host.exists);
 }
 
 /** Environment directory a `windowsInstalls` entry is relative to. */

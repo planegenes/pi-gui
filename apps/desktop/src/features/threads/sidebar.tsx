@@ -189,7 +189,17 @@ export function Sidebar(props: SidebarProps) {
     });
   const commandHeld = useThreadShortcutHintsVisible(api.platform);
   // Absent means folded: a group starts shut and only an explicit expand opens it.
-  const isFolderCollapsed = (workspaceId: string) => collapsedWorkspaces[workspaceId] ?? true;
+  const isFolderCollapsed = (workspaceId: string) => {
+    // Never hide the selected workspace/session: it is the current context, so its
+    // rows must remain visible even when the persisted default is folded.
+    if (
+      workspaceId === selectedWorkspace?.id ||
+      workspaceId === selectedWorkspace?.rootWorkspaceId
+    ) {
+      return false;
+    }
+    return collapsedWorkspaces[workspaceId] ?? true;
+  };
   const setFolderCollapsed = (workspaceId: string, collapsed: boolean) => {
     void updateSnapshot(setSnapshot, () => api.setWorkspaceCollapsed(workspaceId, collapsed)).catch(
       (error: unknown) => {

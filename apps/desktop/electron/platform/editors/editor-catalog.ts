@@ -26,6 +26,8 @@ export interface EditorDefinition {
   /** Executable base names resolved as `<name>.exe` on the Windows `PATH`. */
   readonly windowsCommands?: readonly string[];
   readonly windowsInstalls?: readonly WindowsEditorInstall[];
+  /** JetBrains Toolbox products have versioned install directories. */
+  readonly windowsToolboxProduct?: string;
   /** Linux `.desktop` file names, in GLib application-id form. */
   readonly linuxDesktopIds?: readonly string[];
 }
@@ -124,6 +126,7 @@ export const EDITOR_CATALOG: readonly EditorDefinition[] = [
     shortLabel: "WebStorm",
     macAppName: "WebStorm",
     posixCommands: ["webstorm"],
+    windowsToolboxProduct: "WebStorm",
     linuxDesktopIds: ["jetbrains-webstorm.desktop"],
   },
   {
@@ -132,6 +135,7 @@ export const EDITOR_CATALOG: readonly EditorDefinition[] = [
     shortLabel: "IntelliJ",
     macAppName: "IntelliJ IDEA",
     posixCommands: ["idea"],
+    windowsToolboxProduct: "IDEA",
     linuxDesktopIds: ["jetbrains-idea.desktop", "jetbrains-idea-ce.desktop"],
   },
   {
@@ -140,6 +144,7 @@ export const EDITOR_CATALOG: readonly EditorDefinition[] = [
     shortLabel: "PyCharm",
     macAppName: "PyCharm",
     posixCommands: ["pycharm"],
+    windowsToolboxProduct: "PyCharm",
     linuxDesktopIds: ["jetbrains-pycharm.desktop", "jetbrains-pycharm-ce.desktop"],
   },
   {
