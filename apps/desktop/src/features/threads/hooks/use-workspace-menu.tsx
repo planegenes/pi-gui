@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type Dispatch,
@@ -25,10 +26,12 @@ interface UseWorkspaceMenuParams {
 
 export interface WorkspaceMenuState {
   readonly workspaceMenuId: string | null;
+  readonly workspaceMenuPosition: { readonly top: number; readonly left: number } | undefined;
   readonly workspaceRenameId: string | null;
   readonly workspaceRenameDraft: string;
   readonly setWorkspaceRenameDraft: Dispatch<SetStateAction<string>>;
   readonly workspaceMenuWrapRef: RefObject<HTMLSpanElement | null>;
+  readonly workspaceMenuRef: RefObject<HTMLDivElement | null>;
   readonly workspaceRenamePanelRef: RefObject<HTMLFormElement | null>;
   readonly workspaceRenameInputRef: RefObject<HTMLInputElement | null>;
   readonly openWorkspaceMenu: (workspaceId: string) => void;
@@ -54,10 +57,14 @@ export function useWorkspaceMenu(params: UseWorkspaceMenuParams): WorkspaceMenuS
   const { api, setSnapshot, updateSnapshot } = params;
 
   const [workspaceMenuId, setWorkspaceMenuId] = useState<string | null>(null);
+  const [workspaceMenuPosition, setWorkspaceMenuPosition] = useState<
+    { readonly top: number; readonly left: number } | undefined
+  >();
   const [workspaceRenameId, setWorkspaceRenameId] = useState<string | null>(null);
   const [workspaceRenameDraft, setWorkspaceRenameDraft] = useState("");
 
   const workspaceMenuWrapRef = useRef<HTMLSpanElement | null>(null);
+  const workspaceMenuRef = useRef<HTMLDivElement | null>(null);
   const workspaceRenamePanelRef = useRef<HTMLFormElement | null>(null);
   const workspaceRenameInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -72,6 +79,38 @@ export function useWorkspaceMenu(params: UseWorkspaceMenuParams): WorkspaceMenuS
     return undefined;
   }, [workspaceRenameId]);
 
+  useLayoutEffect(() => {
+    if (!workspaceMenuId || !workspaceMenuRef.current || !workspaceMenuWrapRef.current) {
+      return undefined;
+    }
+
+    const placeMenu = () => {
+      const anchor = workspaceMenuWrapRef.current?.getBoundingClientRect();
+      const menu = workspaceMenuRef.current;
+      if (!anchor || !menu) return;
+      const rect = menu.getBoundingClientRect();
+      const gap = 8;
+      const left = Math.max(
+        8,
+        Math.min(anchor.right - rect.width, window.innerWidth - rect.width - 8),
+      );
+      const below = anchor.bottom + gap;
+      const top =
+        below + rect.height <= window.innerHeight - 8
+          ? below
+          : Math.max(8, anchor.top - rect.height - gap);
+      setWorkspaceMenuPosition((current) =>
+        current && Math.abs(current.top - top) < 0.5 && Math.abs(current.left - left) < 0.5
+          ? current
+          : { top, left },
+      );
+    };
+
+    placeMenu();
+    window.addEventListener("resize", placeMenu);
+    return () => window.removeEventListener("resize", placeMenu);
+  }, [workspaceMenuId, workspaceMenuPosition]);
+
   // Click-outside / Escape handler for workspace menu and rename panel
   useEffect(() => {
     const handlePointerDown = (event: MouseEvent) => {
@@ -79,7 +118,9 @@ export function useWorkspaceMenu(params: UseWorkspaceMenuParams): WorkspaceMenuS
       if (!(target instanceof Node)) {
         return;
       }
-      const menuContains = workspaceMenuWrapRef.current?.contains(target) ?? false;
+      const menuContains =
+        (workspaceMenuWrapRef.current?.contains(target) ?? false) ||
+        (workspaceMenuRef.current?.contains(target) ?? false);
       const renamePanelContains = workspaceRenamePanelRef.current?.contains(target) ?? false;
       if (!menuContains && !renamePanelContains) {
         setWorkspaceMenuId(null);
@@ -103,15 +144,22 @@ export function useWorkspaceMenu(params: UseWorkspaceMenuParams): WorkspaceMenuS
   }, []);
 
   const openWorkspaceMenu = (workspaceId: string) => {
+    const current = workspaceMenuWrapRef.current;
+    if (current) {
+      const rect = current.getBoundingClientRect();
+      setWorkspaceMenuPosition({ top: rect.bottom + 8, left: rect.right });
+    }
     setWorkspaceMenuId((current) => (current === workspaceId ? null : workspaceId));
   };
 
   const closeWorkspaceMenu = () => {
     setWorkspaceMenuId(null);
+    setWorkspaceMenuPosition(undefined);
   };
 
   const startRename = (workspace: WorkspaceRecord) => {
     setWorkspaceMenuId(null);
+    setWorkspaceMenuPosition(undefined);
     setWorkspaceRenameId(workspace.id);
     setWorkspaceRenameDraft(workspace.name);
   };
@@ -119,6 +167,7 @@ export function useWorkspaceMenu(params: UseWorkspaceMenuParams): WorkspaceMenuS
   const submitRename = (workspace: WorkspaceRecord) => {
     const nextName = workspaceRenameDraft.trim();
     setWorkspaceMenuId(null);
+    setWorkspaceMenuPosition(undefined);
     setWorkspaceRenameId(null);
     if (!nextName || nextName === workspace.name) {
       setWorkspaceRenameDraft("");
@@ -145,6 +194,7 @@ export function useWorkspaceMenu(params: UseWorkspaceMenuParams): WorkspaceMenuS
       `Remove ${workspace.name} from pi-gui? This will not delete any files.`,
     );
     setWorkspaceMenuId(null);
+    setWorkspaceMenuPosition(undefined);
     setWorkspaceRenameId(null);
     if (!confirmed || !api) {
       return;
@@ -162,6 +212,7 @@ export function useWorkspaceMenu(params: UseWorkspaceMenuParams): WorkspaceMenuS
     fromSessionId?: string,
   ) => {
     setWorkspaceMenuId(null);
+    setWorkspaceMenuPosition(undefined);
     if (!api) {
       return;
     }
@@ -206,10 +257,12 @@ export function useWorkspaceMenu(params: UseWorkspaceMenuParams): WorkspaceMenuS
 
   return {
     workspaceMenuId,
+    workspaceMenuPosition,
     workspaceRenameId,
     workspaceRenameDraft,
     setWorkspaceRenameDraft,
     workspaceMenuWrapRef,
+    workspaceMenuRef,
     workspaceRenamePanelRef,
     workspaceRenameInputRef,
     openWorkspaceMenu,

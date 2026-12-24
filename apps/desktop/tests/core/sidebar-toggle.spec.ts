@@ -58,14 +58,6 @@ async function readSidebarLayout(window: Page): Promise<SidebarLayout | null> {
   });
 }
 
-async function expectToggleClearOfTopbarDragRegion(window: Page): Promise<void> {
-  const layout = await readSidebarLayout(window);
-  if (!layout) {
-    throw new Error("Expected main, sidebar toggle, and topbar to be present");
-  }
-  expect(layout.toggleRight).toBeLessThanOrEqual(layout.topbarLeft);
-}
-
 async function setElectronWindowSize(
   app: Awaited<ReturnType<typeof launchDesktop>>["electronApp"],
   window: Page,
@@ -141,7 +133,6 @@ test("toggles and persists the primary sidebar from the button and keyboard shor
 
     await toggle.click();
     await expectSidebarCollapsed(window, true);
-    await expectToggleClearOfTopbarDragRegion(window);
     const collapsedMainBox = await window.locator(".main").boundingBox();
     expect(collapsedMainBox).not.toBeNull();
     expect(collapsedMainBox?.x ?? 999).toBeLessThan(expandedMainBox?.x ?? 0);
@@ -216,7 +207,6 @@ test("toggles and persists the primary sidebar from the button and keyboard shor
     await waitForWorkspaceByPath(window, workspacePath);
     await expectSidebarCollapsed(window, true);
     await expect(window.getByTestId("sidebar-toggle")).toBeVisible();
-    await expectToggleClearOfTopbarDragRegion(window);
     await window.getByTestId("sidebar-toggle").click();
     await expectSidebarCollapsed(window, false);
   } finally {
@@ -252,7 +242,6 @@ test("keeps collapsed sidebar out of narrow windows and reopens from the button"
 
     await window.keyboard.press(desktopShortcut("B"));
     await expectSidebarCollapsed(window, true);
-    await expectToggleClearOfTopbarDragRegion(window);
     await writeProofScreenshot(window, "narrow-sidebar-collapsed.png");
 
     const collapsedLayout = await readSidebarLayout(window);

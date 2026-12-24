@@ -184,6 +184,27 @@ test("Windows detection resolves every install root from the environment", async
   );
 });
 
+test("Windows detection finds VS Code from its bin path on another drive", async () => {
+  const editors = await detectInstalledEditors(
+    host({
+      platform: "win32",
+      homeDir: "C:\\Users\\LEGION",
+      env: {
+        LOCALAPPDATA: "C:\\Users\\LEGION\\AppData\\Local",
+        PATH: "D:\\Users\\LEGION\\AppData\\Local\\Programs\\Microsoft VS Code\\bin",
+      },
+      exists: (candidate) =>
+        candidate === "D:\\Users\\LEGION\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe",
+    }),
+  );
+
+  expect(ids(editors)).toEqual(["vscode"]);
+  expect(editors[0]?.launch).toEqual({
+    kind: "command",
+    commandPath: "D:\\Users\\LEGION\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe",
+  });
+});
+
 test("Windows detection finds the editors with known install paths", async () => {
   const editors = await detectInstalledEditors(
     host({
@@ -214,6 +235,59 @@ test("Windows detection finds the editors with known install paths", async () =>
   ]);
 });
 
+test("Windows detection finds a standalone CLion install under LocalAppData", async () => {
+  const editors = await detectInstalledEditors(
+    host({
+      platform: "win32",
+      homeDir: "C:\\Users\\LEGION",
+      env: { LOCALAPPDATA: "C:\\Users\\LEGION\\AppData\\Local", PATH: "" },
+      exists: (candidate) =>
+        candidate === "C:\\Users\\LEGION\\AppData\\Local\\Programs\\CLion\\bin\\clion64.exe",
+    }),
+  );
+
+  expect(ids(editors)).toEqual(["clion"]);
+  expect(editors[0]?.launch).toEqual({
+    kind: "command",
+    commandPath: "C:\\Users\\LEGION\\AppData\\Local\\Programs\\CLion\\bin\\clion64.exe",
+  });
+});
+
+for (const product of [
+  ["WebStorm", "webstorm", "webstorm64.exe", "WebStorm"],
+  ["IDEA", "intellij", "idea64.exe", "IntelliJ IDEA"],
+  ["PyCharm", "pycharm", "pycharm64.exe", "PyCharm"],
+  ["CLion", "clion", "clion64.exe", "CLion"],
+  ["GoLand", "goland", "goland64.exe", "GoLand"],
+  ["PhpStorm", "phpstorm", "phpstorm64.exe", "PhpStorm"],
+  ["Rider", "rider", "rider64.exe", "Rider"],
+  ["RubyMine", "rubymine", "rubymine64.exe", "RubyMine"],
+  ["DataGrip", "datagrip", "datagrip64.exe", "DataGrip"],
+  ["RustRover", "rustrover", "rustrover64.exe", "RustRover"],
+] as const) {
+  test(`Windows detection finds standalone JetBrains ${product[0]}`, async () => {
+    const editors = await detectInstalledEditors(
+      host({
+        platform: "win32",
+        homeDir: "C:\\Users\\dev",
+        env: {
+          LOCALAPPDATA: "C:\\Users\\dev\\AppData\\Local",
+          ProgramFiles: "C:\\Program Files",
+          PATH: "",
+        },
+        exists: (candidate) =>
+          candidate ===
+          `C:\\Users\\dev\\AppData\\Local\\Programs\\${product[3]}\\bin\\${product[2]}`,
+      }),
+    );
+    expect(ids(editors)).toContain(product[1]);
+    expect(editors.find((editor) => editor.id === product[1])?.launch).toEqual({
+      kind: "command",
+      commandPath: `C:\\Users\\dev\\AppData\\Local\\Programs\\${product[3]}\\bin\\${product[2]}`,
+    });
+  });
+}
+
 test("Windows detection finds JetBrains Toolbox installations with versioned folders", async () => {
   const editors = await detectInstalledEditors(
     host({
@@ -241,6 +315,42 @@ test("Windows detection finds JetBrains Toolbox installations with versioned fol
       "D:\\Users\\dev\\AppData\\Local\\JetBrains\\Toolbox\\apps\\IDEA\\ch-0\\241.15989.150\\bin\\idea64.exe",
   });
 });
+
+for (const product of [
+  ["WebStorm", "webstorm", "webstorm64.exe"],
+  ["IDEA", "intellij", "idea64.exe"],
+  ["PyCharm", "pycharm", "pycharm64.exe"],
+  ["CLion", "clion", "clion64.exe"],
+  ["GoLand", "goland", "goland64.exe"],
+  ["PhpStorm", "phpstorm", "phpstorm64.exe"],
+  ["Rider", "rider", "rider64.exe"],
+  ["RubyMine", "rubymine", "rubymine64.exe"],
+  ["DataGrip", "datagrip", "datagrip64.exe"],
+  ["RustRover", "rustrover", "rustrover64.exe"],
+] as const) {
+  test(`Windows detection finds JetBrains Toolbox ${product[0]}`, async () => {
+    const editors = await detectInstalledEditors(
+      host({
+        platform: "win32",
+        homeDir: "D:\\Users\\dev",
+        env: { LOCALAPPDATA: "D:\\Users\\dev\\AppData\\Local", PATH: "" },
+        listDirectory: (directory) => {
+          if (directory.endsWith(`\\JetBrains\\Toolbox\\apps\\${product[0]}`)) return ["ch-0"];
+          if (directory.endsWith(`\\apps\\${product[0]}\\ch-0`)) return ["241.15989.150"];
+          return [];
+        },
+        exists: (candidate) =>
+          candidate ===
+          `D:\\Users\\dev\\AppData\\Local\\JetBrains\\Toolbox\\apps\\${product[0]}\\ch-0\\241.15989.150\\bin\\${product[2]}`,
+      }),
+    );
+    expect(ids(editors)).toContain(product[1]);
+    expect(editors.find((editor) => editor.id === product[1])?.launch).toEqual({
+      kind: "command",
+      commandPath: `D:\\Users\\dev\\AppData\\Local\\JetBrains\\Toolbox\\apps\\${product[0]}\\ch-0\\241.15989.150\\bin\\${product[2]}`,
+    });
+  });
+}
 
 test("Windows detection finds Android Studio's default Program Files install", async () => {
   const editors = await detectInstalledEditors(

@@ -53,6 +53,16 @@ export function PiHistorySection({
 
   return (
     <div className="pi-history" data-testid="pi-history">
+      {open ? (
+        <RowResizeHandle
+          label={t("sidebar.history.resize")}
+          height={height ?? 220}
+          min={120}
+          max={520}
+          onResize={setHeight}
+          onReset={() => setHeight(undefined)}
+        />
+      ) : null}
       <div className="pi-history__head">
         <button
           aria-expanded={open}
@@ -78,48 +88,36 @@ export function PiHistorySection({
         </button>
       </div>
       {open ? (
-        <>
-          <RowResizeHandle
-            label={t("sidebar.history.resize")}
-            height={height ?? 220}
-            min={120}
-            max={520}
-            onResize={setHeight}
-            onReset={() => setHeight(undefined)}
-          />
-          <div
-            className="pi-history__list"
-            data-testid="pi-history-list"
-            style={{ height: `${height ?? 220}px` }}
-          >
-            {scanning ? (
-              <p className="pi-history__status">{t("sidebar.history.scanning")}</p>
-            ) : null}
-            {!scanning && error ? <p className="pi-history__status">{error}</p> : null}
-            {!scanning && !error && projects.length === 0 ? (
-              <p className="pi-history__status">{t("sidebar.history.empty")}</p>
-            ) : null}
-            {projects.map((project) => (
-              <DiscoveredProjectMenu
-                key={project.path}
-                api={api}
-                label={t("sidebar.history.actionsFor", { name: project.name })}
-                openInEditor={(editorId) => api.openDiscoveredProject(project.path, editorId)}
-                onOpenFolder={() => api.openDiscoveredProject(project.path)}
+        <div
+          className="pi-history__list"
+          data-testid="pi-history-list"
+          style={{ height: `${height ?? 220}px` }}
+        >
+          {scanning ? <p className="pi-history__status">{t("sidebar.history.scanning")}</p> : null}
+          {!scanning && error ? <p className="pi-history__status">{error}</p> : null}
+          {!scanning && !error && projects.length === 0 ? (
+            <p className="pi-history__status">{t("sidebar.history.empty")}</p>
+          ) : null}
+          {projects.map((project) => (
+            <DiscoveredProjectMenu
+              key={project.path}
+              api={api}
+              label={t("sidebar.history.actionsFor", { name: project.name })}
+              openInEditor={(editorId) => api.openDiscoveredProject(project.path, editorId)}
+              onOpenFolder={() => api.openDiscoveredProject(project.path)}
+            >
+              <button
+                className="pi-history__item"
+                title={project.path}
+                type="button"
+                onClick={() => onOpenProject(project.path)}
               >
-                <button
-                  className="pi-history__item"
-                  title={project.path}
-                  type="button"
-                  onClick={() => onOpenProject(project.path)}
-                >
-                  <span className="pi-history__item-name">{project.name}</span>
-                  <span className="pi-history__item-meta">{projectMeta(project, t)}</span>
-                </button>
-              </DiscoveredProjectMenu>
-            ))}
-          </div>
-        </>
+                <span className="pi-history__item-name">{project.name}</span>
+                <span className="pi-history__item-meta">{projectMeta(project, t)}</span>
+              </button>
+            </DiscoveredProjectMenu>
+          ))}
+        </div>
       ) : null}
     </div>
   );

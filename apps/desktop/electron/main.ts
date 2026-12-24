@@ -20,7 +20,7 @@ import type {
   ExtensionContext,
   ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
-import { readFile, stat } from "node:fs/promises";
+import { appendFile, mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { augmentPosixPath } from "../scripts/augment-path.cjs";
@@ -56,7 +56,12 @@ import { NotificationManager } from "./platform/notification-manager";
 import { NotificationPermissionService } from "./platform/notification-permission";
 import { checkForUpdate, initUpdateChecker, openReleasesPage } from "./platform/update-checker";
 import { ThemeManager } from "./platform/theme-manager";
-import { EditorService } from "./platform/editors/editor-service";
+import { EditorService, launchEditorCommand } from "./platform/editors/editor-service";
+import {
+  createEditorDetectionHost,
+  detectDefaultEditorId,
+  detectInstalledEditors,
+} from "./platform/editors/detect-editors";
 import { windowBackgroundFor } from "../contracts/theme";
 import { TerminalService } from "./platform/terminal-service";
 import type { DesktopAppState, DesktopAppViewState } from "../contracts/desktop-state";
@@ -104,7 +109,30 @@ let store: DesktopAppStore;
 let extensionViewOwner: DesktopExtensionViewOwner | undefined;
 let windowOwner: WindowOwner;
 const themeManager = new ThemeManager();
-const editorService = new EditorService();
+const editorDiagnosticsPath = path.join(app.getPath("userData"), "editor-detection.log");
+const logEditorDiagnostics = (record: Readonly<Record<string, unknown>>) => {
+  void app
+    .whenReady()
+    .then(() => mkdir(path.dirname(editorDiagnosticsPath), { recursive: true }))
+    .then(() =>
+      appendFile(
+        editorDiagnosticsPath,
+        `${JSON.stringify({ at: new Date().toISOString(), ...record })}\n`,
+        "utf8",
+      ),
+    )
+    .catch((error: unknown) => {
+      console.warn("[editors] could not append diagnostics", error);
+    });
+};
+const editorService = new EditorService(
+  {
+    detect: () => detectInstalledEditors(createEditorDetectionHost({ log: logEditorDiagnostics })),
+    detectDefault: (editors) => detectDefaultEditorId(createEditorDetectionHost(), editors),
+    launch: launchEditorCommand,
+  },
+  logEditorDiagnostics,
+);
 let mainWindow: BrowserWindow | null = null;
 let notificationManager: NotificationManager | undefined;
 let notificationPermissionService: NotificationPermissionService | undefined;
