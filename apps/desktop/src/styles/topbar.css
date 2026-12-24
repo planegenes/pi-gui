@@ -138,7 +138,18 @@
   transform: none;
 }
 
+.sidebar-toggle {
+  -webkit-app-region: no-drag;
+  position: relative;
+  z-index: 80;
+  flex: none;
+  margin-right: 4px;
+}
+
 .topbar__sidebar-toggle {
+  -webkit-app-region: no-drag;
+  position: relative;
+  z-index: 81;
   flex: 0 0 auto;
 }
 

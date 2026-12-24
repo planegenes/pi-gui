@@ -1033,6 +1033,7 @@ export default function App() {
           sidebarToggleVisible={primarySidebarToggleVisible}
           sidebarShortcutLabel={sidebarToggleShortcutLabel}
           onToggleSidebar={commands.togglePrimarySidebar}
+          sidebarToggleRef={sidebarDrawer.toggleRef}
           editorControl={
             selectedWorkspace ? (
               <OpenInEditorButton state={openInEditor} onOpenFolder={openSelectedWorkspaceFolder} />

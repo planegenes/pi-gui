@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 /** Must match the `max-width` breakpoint in `styles/sidebar.css` that turns the sidebar into a drawer. */
 const NARROW_SIDEBAR_QUERY = "(max-width: 760px)";
@@ -47,7 +47,7 @@ export function useNarrowSidebarDrawer(
   const collapseRef = useRef(collapse);
   collapseRef.current = collapse;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat)

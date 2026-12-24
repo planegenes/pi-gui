@@ -1,4 +1,4 @@
-import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import type { MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react";
 import type { AppView, WorkspaceRecord, WorktreeRecord } from "../../contracts/desktop-state";
 import { getSidePanelToggleShortcutLabel, type PiDesktopApi } from "../../contracts/ipc";
 import { FullWidthIcon, PromptRailIcon, SidebarToggleIcon, SidePanelIcon } from "../ui/icons";
@@ -21,6 +21,7 @@ interface TopbarProps {
   readonly sidebarToggleVisible: boolean;
   readonly sidebarShortcutLabel: string;
   readonly onToggleSidebar: () => void;
+  readonly sidebarToggleRef?: RefObject<HTMLButtonElement | null>;
   /** Rendered in the actions cluster, next to the side-panel toggle. */
   readonly editorControl?: ReactNode;
   readonly onTogglePanel: () => void;
@@ -40,6 +41,7 @@ export function Topbar({
   sidebarToggleVisible,
   sidebarShortcutLabel,
   onToggleSidebar,
+  sidebarToggleRef,
   editorControl,
   onTogglePanel,
 }: TopbarProps) {
@@ -71,6 +73,7 @@ export function Topbar({
         {sidebarToggleVisible ? (
           <div className="shortcut-tooltip-wrap topbar__tooltip-wrap">
             <button
+              ref={sidebarToggleRef}
               aria-label="Toggle sidebar"
               aria-pressed={!sidebarCollapsed}
               className="icon-button topbar__icon topbar__sidebar-toggle"
