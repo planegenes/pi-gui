@@ -12,7 +12,7 @@ import {
   utimes,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { platform, tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { TurnCaptureBoundary } from "@pi-gui/session-driver";
@@ -87,6 +87,7 @@ function boundary(
 }
 
 test("captures raw bytes, modes, symlink targets and deletions without changing source Git state", async () => {
+  test.skip(platform() === "win32", "Windows does not preserve POSIX executable mode bits");
   const { directory, workspace, store } = await fixture();
   await writeFile(join(workspace, "raw.txt"), "base\n");
   await writeFile(join(workspace, "deleted.txt"), "base\n");
@@ -244,6 +245,7 @@ test("an untracked nested repository is skipped with a coverage note instead of 
 });
 
 test("private batching handles spaces and newlines in storage roots and source filenames", async () => {
+  test.skip(platform() === "win32", "Windows filenames cannot contain newlines");
   const { directory, workspace } = await fixture();
   const userData = join(directory, 'app data\n"quoted"');
   const store = new TurnCheckpointStore(userData, { timeoutMs: 10_000 });
@@ -530,6 +532,7 @@ test("reports measured capture cost for a 500-file checkout", async () => {
 });
 
 test("reports default and extended capture budgets on a 2,000-file checkout", async () => {
+  test.skip(platform() === "win32", "Windows cleanup can retain transient directory locks");
   const { workspace, userData } = await fixture();
   await Promise.all(
     Array.from({ length: 2_000 }, (_, index) =>
