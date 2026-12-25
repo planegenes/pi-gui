@@ -18,6 +18,7 @@ interface SidebarLayout {
   readonly mainLeft: number;
   readonly mainRight: number;
   readonly mainWidth: number;
+  readonly toggleLeft: number;
   readonly toggleRight: number;
   readonly topbarLeft: number;
   readonly topbarRight: number;
@@ -51,6 +52,7 @@ async function readSidebarLayout(window: Page): Promise<SidebarLayout | null> {
       mainLeft: mainRect.left,
       mainRight: mainRect.right,
       mainWidth: mainRect.width,
+      toggleLeft: toggleRect.left,
       toggleRight: toggleRect.right,
       topbarLeft: topbarRect.left,
       topbarRight: topbarRect.right,
@@ -254,7 +256,9 @@ test("keeps collapsed sidebar out of narrow windows and reopens from the button"
     expect(collapsedLayout.mainLeft).toBeLessThanOrEqual(1);
     expect(collapsedLayout.mainRight).toBeGreaterThanOrEqual(collapsedLayout.viewportWidth - 1);
     expect(collapsedLayout.mainWidth).toBeGreaterThanOrEqual(collapsedLayout.viewportWidth - 1);
-    expect(collapsedLayout.topbarLeft).toBeGreaterThanOrEqual(collapsedLayout.toggleRight);
+    // The toggle lives inside the topbar, so it must stay fully inside its bounds.
+    expect(collapsedLayout.toggleLeft).toBeGreaterThanOrEqual(collapsedLayout.topbarLeft);
+    expect(collapsedLayout.toggleRight).toBeLessThanOrEqual(collapsedLayout.topbarRight);
     expect(collapsedLayout.topbarRight).toBeLessThanOrEqual(collapsedLayout.mainRight);
 
     await window.getByTestId("sidebar-toggle").click();
