@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { setTimeout } from "node:timers/promises";
-import { createLocalBashOperations, type BashOperations } from "@earendil-works/pi-coding-agent";
+import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { ENTRY_TYPE, OUTPUT_LIMIT, type RunRecord, type Suite } from "../contract.ts";
 import { TestRunOwner } from "../run-owner.ts";
+import { createSuiteOperations, shellQuote } from "../shell.ts";
 
 const cwd = fileURLToPath(new URL("..", import.meta.url));
-const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 const command = (fixture: string) =>
-  `node --test --test-reporter=tap ${quote(fileURLToPath(new URL(`../fixtures/${fixture}.test.mjs`, import.meta.url)))}`;
+  `node --test --test-reporter=tap ${shellQuote(fileURLToPath(new URL(`../fixtures/${fixture}.test.mjs`, import.meta.url)))}`;
 const suites: Suite[] = [
   { id: "passing", label: "Passing", command: command("passing"), timeoutSeconds: 10 },
   { id: "failing", label: "Failing", command: command("failing"), timeoutSeconds: 10 },
@@ -18,7 +18,7 @@ const suites: Suite[] = [
 ];
 
 function realOperations(): BashOperations {
-  const operations = createLocalBashOperations();
+  const operations = createSuiteOperations();
   // The child is an independent node:test invocation, not this runner's worker.
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
