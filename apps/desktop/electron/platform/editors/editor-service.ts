@@ -74,7 +74,10 @@ export class EditorService {
   private preferredEditorId: string | undefined;
   private readonly deps: EditorServiceDeps;
 
-  constructor(deps?: EditorServiceDeps) {
+  constructor(
+    deps?: EditorServiceDeps,
+    private readonly logDetection?: (record: Readonly<Record<string, unknown>>) => void,
+  ) {
     if (deps) {
       this.deps = deps;
       return;
@@ -123,6 +126,14 @@ export class EditorService {
 
   private async probe(): Promise<EditorDetection> {
     const editors = await this.deps.detect();
+    this.logDetection?.({
+      event: "detected",
+      editors: editors.map((editor) => ({
+        id: editor.id,
+        label: editor.label,
+        launch: editor.launch,
+      })),
+    });
     // A failed OS-default probe only means the main button falls back to the
     // first editor; it must not hide the editors that were found.
     const osDefaultEditorId = await this.deps.detectDefault(editors).catch(() => undefined);

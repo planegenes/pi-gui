@@ -14,6 +14,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { SessionRef, TurnCaptureBoundary } from "@pi-gui/session-driver";
 import type { ReviewCoverage, ReviewIssue } from "../../contracts/review";
 import { readJsonWithBackup, writeFileAtomicQueued } from "../persistence/atomic-file-write";
@@ -146,6 +147,25 @@ export interface ListedTurnCheckpoint extends ResolvedTurnCheckpoint {
 }
 
 /** Owns immutable snapshot objects and small interval metadata, never the user's Git state. */
+async function removeCaptureDirectory(directory: string): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rm(directory, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const code = typeof error === "object" && error !== null && "code" in error ? error.code : "";
+      if (
+        process.platform !== "win32" ||
+        !["EBUSY", "EPERM", "EACCES"].includes(String(code)) ||
+        attempt >= 8
+      ) {
+        throw error;
+      }
+      await delay(25 * (attempt + 1));
+    }
+  }
+}
+
 export class TurnCheckpointStore {
   readonly repositoryPath: string;
   private readonly directory: string;
@@ -594,7 +614,7 @@ export class TurnCheckpointStore {
           "Git returned an invalid snapshot object inventory.",
         );
       }
-      await rm(captureDirectory, { recursive: true, force: true });
+      await removeCaptureDirectory(captureDirectory);
       spoolPath = undefined;
       signal.throwIfAborted();
       const files = new Map<string, CachedFile>();

@@ -33,10 +33,11 @@ await test("leaves only the target file behind, no lingering temp files", async 
   });
 });
 
-await test("concurrent writes never collide or leave a partial file; result is one of the inputs", async () => {
+await test("concurrent writes over an existing destination leave one complete payload", async () => {
   await withTempDir(async (dir) => {
     const target = join(dir, "catalog.json");
     const payloads = Array.from({ length: 40 }, (_, i) => `payload-${i}-${"x".repeat(i * 32)}`);
+    await writeFileAtomic(target, "previous committed value");
 
     await Promise.all(payloads.map((payload) => writeFileAtomic(target, payload)));
 

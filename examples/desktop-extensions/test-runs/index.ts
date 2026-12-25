@@ -3,20 +3,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { defineFacet } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { Type } from "@earendil-works/pi-ai";
-import {
-  createLocalBashOperations,
-  type ExtensionAPI,
-  type ExtensionContext,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerDesktopView } from "@pi-gui/extension-ui";
 import { isActive, outcomeLabel, TestRuns, type Suite } from "./contract.ts";
 import { TestRunOwner } from "./run-owner.ts";
+import { createSuiteOperations, shellQuote } from "./shell.ts";
 
 // The browser can select only these suites. It never supplies shell text or paths.
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
-
 const fixtureCommand = (name: string) =>
   `node --test --test-reporter=tap ${shellQuote(fileURLToPath(new URL(`./fixtures/${name}.test.mjs`, import.meta.url)))}`;
 
@@ -44,7 +37,7 @@ export const suites: Suite[] = [
 
 export default function testRunsExtension(pi: ExtensionAPI): void {
   let context: ExtensionContext | null = null;
-  const owner = new TestRunOwner(suites, createLocalBashOperations(), (type, data) => {
+  const owner = new TestRunOwner(suites, createSuiteOperations(), (type, data) => {
     pi.appendEntry(type, data);
   });
   const restore = (_event: unknown, ctx: ExtensionContext) => {

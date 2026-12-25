@@ -3,7 +3,8 @@
  * each probe needs. Detection lives in `detect-editors.ts`; this file is data.
  */
 
-export type WindowsInstallRoot = "localAppData" | "programFiles" | "programFilesX86";
+export type WindowsInstallRoot =
+  "localAppData" | "programFiles" | "programFilesX86" | "userProfile";
 
 export interface WindowsEditorInstall {
   /** Environment root the directory is relative to. */
@@ -25,7 +26,14 @@ export interface EditorDefinition {
   readonly posixCommands?: readonly string[];
   /** Executable base names resolved as `<name>.exe` on the Windows `PATH`. */
   readonly windowsCommands?: readonly string[];
+  /** Executable at the parent of a PATH `bin` directory (VS Code install layout). */
+  readonly windowsPathRootExecutable?: string;
   readonly windowsInstalls?: readonly WindowsEditorInstall[];
+  /** JetBrains Toolbox products have versioned install directories. */
+  /** JetBrains Toolbox product folder, when the install uses versioned builds. */
+  readonly windowsToolboxProduct?: string;
+  /** JetBrains Toolbox executable inside the product's `bin` folder. */
+  readonly windowsToolboxExecutable?: string;
   /** Linux `.desktop` file names, in GLib application-id form. */
   readonly linuxDesktopIds?: readonly string[];
 }
@@ -47,9 +55,15 @@ export const EDITOR_CATALOG: readonly EditorDefinition[] = [
     macAppName: "Visual Studio Code",
     posixCommands: ["code"],
     windowsCommands: ["code"],
+    windowsPathRootExecutable: "Code.exe",
     windowsInstalls: [
       { root: "localAppData", directory: "Programs\\Microsoft VS Code", executable: "Code.exe" },
       { root: "programFiles", directory: "Microsoft VS Code", executable: "Code.exe" },
+      {
+        root: "userProfile",
+        directory: "AppData\\Local\\Programs\\Microsoft VS Code",
+        executable: "Code.exe",
+      },
     ],
     linuxDesktopIds: [
       "code.desktop",
@@ -97,10 +111,16 @@ export const EDITOR_CATALOG: readonly EditorDefinition[] = [
     macAppName: "Visual Studio Code - Insiders",
     posixCommands: ["code-insiders"],
     windowsCommands: ["code-insiders"],
+    windowsPathRootExecutable: "Code - Insiders.exe",
     windowsInstalls: [
       {
         root: "localAppData",
         directory: "Programs\\Microsoft VS Code Insiders",
+        executable: "Code - Insiders.exe",
+      },
+      {
+        root: "userProfile",
+        directory: "AppData\\Local\\Programs\\Microsoft VS Code Insiders",
         executable: "Code - Insiders.exe",
       },
     ],
@@ -124,6 +144,12 @@ export const EDITOR_CATALOG: readonly EditorDefinition[] = [
     shortLabel: "WebStorm",
     macAppName: "WebStorm",
     posixCommands: ["webstorm"],
+    windowsInstalls: [
+      { root: "localAppData", directory: "Programs\\WebStorm", executable: "bin\\webstorm64.exe" },
+      { root: "programFiles", directory: "JetBrains\\WebStorm", executable: "bin\\webstorm64.exe" },
+    ],
+    windowsToolboxProduct: "WebStorm",
+    windowsToolboxExecutable: "webstorm64.exe",
     linuxDesktopIds: ["jetbrains-webstorm.desktop"],
   },
   {
@@ -132,6 +158,16 @@ export const EDITOR_CATALOG: readonly EditorDefinition[] = [
     shortLabel: "IntelliJ",
     macAppName: "IntelliJ IDEA",
     posixCommands: ["idea"],
+    windowsInstalls: [
+      { root: "localAppData", directory: "Programs\\IntelliJ IDEA", executable: "bin\\idea64.exe" },
+      {
+        root: "programFiles",
+        directory: "JetBrains\\IntelliJ IDEA",
+        executable: "bin\\idea64.exe",
+      },
+    ],
+    windowsToolboxProduct: "IDEA",
+    windowsToolboxExecutable: "idea64.exe",
     linuxDesktopIds: ["jetbrains-idea.desktop", "jetbrains-idea-ce.desktop"],
   },
   {
@@ -140,7 +176,118 @@ export const EDITOR_CATALOG: readonly EditorDefinition[] = [
     shortLabel: "PyCharm",
     macAppName: "PyCharm",
     posixCommands: ["pycharm"],
+    windowsInstalls: [
+      { root: "localAppData", directory: "Programs\\PyCharm", executable: "bin\\pycharm64.exe" },
+      { root: "programFiles", directory: "JetBrains\\PyCharm", executable: "bin\\pycharm64.exe" },
+    ],
+    windowsToolboxProduct: "PyCharm",
+    windowsToolboxExecutable: "pycharm64.exe",
     linuxDesktopIds: ["jetbrains-pycharm.desktop", "jetbrains-pycharm-ce.desktop"],
+  },
+  {
+    id: "clion",
+    label: "CLion",
+    shortLabel: "CLion",
+    macAppName: "CLion",
+    posixCommands: ["clion"],
+    windowsInstalls: [
+      { root: "localAppData", directory: "Programs\\CLion", executable: "bin\\clion64.exe" },
+    ],
+    windowsToolboxProduct: "CLion",
+    windowsToolboxExecutable: "clion64.exe",
+    linuxDesktopIds: ["jetbrains-clion.desktop"],
+  },
+  {
+    id: "goland",
+    label: "GoLand",
+    shortLabel: "GoLand",
+    macAppName: "GoLand",
+    posixCommands: ["goland"],
+    windowsInstalls: [
+      { root: "localAppData", directory: "Programs\\GoLand", executable: "bin\\goland64.exe" },
+      { root: "programFiles", directory: "JetBrains\\GoLand", executable: "bin\\goland64.exe" },
+    ],
+    windowsToolboxProduct: "GoLand",
+    windowsToolboxExecutable: "goland64.exe",
+    linuxDesktopIds: ["jetbrains-goland.desktop"],
+  },
+  {
+    id: "phpstorm",
+    label: "PhpStorm",
+    shortLabel: "PhpStorm",
+    macAppName: "PhpStorm",
+    posixCommands: ["phpstorm"],
+    windowsInstalls: [
+      { root: "localAppData", directory: "Programs\\PhpStorm", executable: "bin\\phpstorm64.exe" },
+      { root: "programFiles", directory: "JetBrains\\PhpStorm", executable: "bin\\phpstorm64.exe" },
+    ],
+    windowsToolboxProduct: "PhpStorm",
+    windowsToolboxExecutable: "phpstorm64.exe",
+    linuxDesktopIds: ["jetbrains-phpstorm.desktop"],
+  },
+  {
+    id: "rider",
+    label: "Rider",
+    shortLabel: "Rider",
+    macAppName: "Rider",
+    posixCommands: ["rider"],
+    windowsInstalls: [
+      { root: "localAppData", directory: "Programs\\Rider", executable: "bin\\rider64.exe" },
+      { root: "programFiles", directory: "JetBrains\\Rider", executable: "bin\\rider64.exe" },
+    ],
+    windowsToolboxProduct: "Rider",
+    windowsToolboxExecutable: "rider64.exe",
+    linuxDesktopIds: ["jetbrains-rider.desktop"],
+  },
+  {
+    id: "rubymine",
+    label: "RubyMine",
+    shortLabel: "RubyMine",
+    macAppName: "RubyMine",
+    posixCommands: ["rubymine"],
+    windowsInstalls: [
+      { root: "localAppData", directory: "Programs\\RubyMine", executable: "bin\\rubymine64.exe" },
+      { root: "programFiles", directory: "JetBrains\\RubyMine", executable: "bin\\rubymine64.exe" },
+    ],
+    windowsToolboxProduct: "RubyMine",
+    windowsToolboxExecutable: "rubymine64.exe",
+    linuxDesktopIds: ["jetbrains-rubymine.desktop"],
+  },
+  {
+    id: "datagrip",
+    label: "DataGrip",
+    shortLabel: "DataGrip",
+    macAppName: "DataGrip",
+    posixCommands: ["datagrip"],
+    windowsInstalls: [
+      { root: "localAppData", directory: "Programs\\DataGrip", executable: "bin\\datagrip64.exe" },
+      { root: "programFiles", directory: "JetBrains\\DataGrip", executable: "bin\\datagrip64.exe" },
+    ],
+    windowsToolboxProduct: "DataGrip",
+    windowsToolboxExecutable: "datagrip64.exe",
+    linuxDesktopIds: ["jetbrains-datagrip.desktop"],
+  },
+  {
+    id: "rustrover",
+    label: "RustRover",
+    shortLabel: "RustRover",
+    macAppName: "RustRover",
+    posixCommands: ["rustrover"],
+    windowsInstalls: [
+      {
+        root: "localAppData",
+        directory: "Programs\\RustRover",
+        executable: "bin\\rustrover64.exe",
+      },
+      {
+        root: "programFiles",
+        directory: "JetBrains\\RustRover",
+        executable: "bin\\rustrover64.exe",
+      },
+    ],
+    windowsToolboxProduct: "RustRover",
+    windowsToolboxExecutable: "rustrover64.exe",
+    linuxDesktopIds: ["jetbrains-rustrover.desktop"],
   },
   {
     id: "android-studio",

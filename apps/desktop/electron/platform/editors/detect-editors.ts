@@ -36,6 +36,7 @@ export interface EditorDetectionHost {
   readonly listDirectory: (absolutePath: string) => Promise<readonly string[]>;
   /** Runs a probe command and returns stdout, or undefined when it fails. */
   readonly runCommand: (command: string, args: readonly string[]) => Promise<string | undefined>;
+  readonly log?: (record: Readonly<Record<string, unknown>>) => void;
 }
 
 export function detectInstalledEditors(
@@ -50,10 +51,13 @@ export function detectInstalledEditors(
   return detectLinuxEditors(host);
 }
 
-export function createEditorDetectionHost(): EditorDetectionHost {
+export function createEditorDetectionHost(options?: {
+  readonly log?: EditorDetectionHost["log"];
+}): EditorDetectionHost {
   return {
     platform: process.platform,
     homeDir: homedir(),
+    log: options?.log,
     env: process.env,
     exists: (absolutePath) =>
       access(absolutePath).then(
@@ -194,23 +198,63 @@ async function detectLinuxEditors(host: EditorDetectionHost): Promise<readonly D
 
 async function detectWindowsEditors(host: EditorDetectionHost): Promise<readonly DetectedEditor[]> {
   const pathApi = path.win32;
+  const log = (editorId: string, record: Readonly<Record<string, unknown>>) =>
+    host.log?.({ event: "windows-candidate", editorId, ...record });
   const matches = await Promise.all(
     EDITOR_CATALOG.map(async (definition) => {
       const installCandidates = (definition.windowsInstalls ?? []).flatMap((install) => {
         const root = resolveWindowsInstallRoot(host, install.root);
         return root ? [pathApi.join(root, install.directory, install.executable)] : [];
       });
+      log(definition.id, {
+        installCandidates,
+        toolboxProduct: definition.windowsToolboxProduct,
+        toolboxExecutable: definition.windowsToolboxExecutable,
+      });
+      const toolboxCandidate =
+        definition.windowsToolboxProduct && definition.windowsToolboxExecutable
+          ? await findWindowsToolboxInstall(
+              host,
+              definition.windowsToolboxProduct,
+              definition.windowsToolboxExecutable,
+            )
+          : undefined;
+      const pathRootCandidate = definition.windowsPathRootExecutable
+        ? await resolveWindowsPathRootEditor(host, definition.windowsPathRootExecutable)
+        : undefined;
       const commandPath =
         (await findFirst(installCandidates, host.exists)) ??
+        toolboxCandidate ??
+        pathRootCandidate ??
         (await findFirstResult(definition.windowsCommands ?? [], (command) =>
           resolveWindowsCommand(host, `${command}.exe`),
         ));
+      log(definition.id, {
+        toolboxCandidate,
+        pathRootCandidate,
+        commandPath,
+        commandExists: commandPath ? await host.exists(commandPath) : false,
+      });
       return commandPath
         ? toDetectedEditor(definition, { kind: "command", commandPath })
         : undefined;
     }),
   );
   return matches.filter(isDefined);
+}
+
+/** Resolve VS Code installs when PATH points at an arbitrary-drive `bin` folder. */
+async function resolveWindowsPathRootEditor(
+  host: EditorDetectionHost,
+  executable: string,
+): Promise<string | undefined> {
+  const pathApi = path.win32;
+  const candidates = (host.env.PATH ?? "")
+    .split(pathApi.delimiter)
+    .map((entry) => entry.replace(/^"|"$/g, ""))
+    .filter((entry) => /\\bin$/i.test(entry))
+    .map((entry) => pathApi.join(entry, "..", executable));
+  return findFirst(candidates, host.exists);
 }
 
 /** First candidate, in order, that passes the asynchronous check. */
@@ -244,6 +288,27 @@ function isDefined<T>(value: T | undefined): value is T {
   return value !== undefined;
 }
 
+/** Find the newest installed JetBrains Toolbox build for a product. */
+async function findWindowsToolboxInstall(
+  host: EditorDetectionHost,
+  product: string,
+  executable: string,
+): Promise<string | undefined> {
+  const pathApi = path.win32;
+  const localAppData = host.env.LOCALAPPDATA ?? host.env.LocalAppData;
+  if (!localAppData) return undefined;
+  const productRoot = pathApi.join(localAppData, "JetBrains", "Toolbox", "apps", product);
+  const channels = await host.listDirectory(productRoot);
+  const candidates: string[] = [];
+  for (const channel of channels) {
+    const builds = await host.listDirectory(pathApi.join(productRoot, channel));
+    for (const build of builds) {
+      candidates.push(pathApi.join(productRoot, channel, build, "bin", executable));
+    }
+  }
+  return findFirst(candidates, host.exists);
+}
+
 /** Environment directory a `windowsInstalls` entry is relative to. */
 export function resolveWindowsInstallRoot(
   host: EditorDetectionHost,
@@ -256,6 +321,8 @@ export function resolveWindowsInstallRoot(
       return host.env.ProgramFiles ?? host.env.PROGRAMFILES;
     case "programFilesX86":
       return host.env["ProgramFiles(x86)"] ?? host.env["PROGRAMFILES(X86)"];
+    case "userProfile":
+      return host.env.USERPROFILE ?? host.env.UserProfile;
   }
 }
 

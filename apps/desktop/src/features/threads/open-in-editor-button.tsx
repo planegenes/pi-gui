@@ -68,7 +68,11 @@ export function OpenInEditorButton({ state, onOpenFolder }: OpenInEditorButtonPr
               >
                 <span className="open-in-editor__item-main">
                   <span className="open-in-editor__item-icon">
-                    <EditorIcon editorId={editor.id} />
+                    {hasEditorIcon(editor.id) ? (
+                      <EditorIcon editorId={editor.id} />
+                    ) : (
+                      <span className="open-in-editor__item-monogram">{editor.shortLabel}</span>
+                    )}
                   </span>
                   <span className="open-in-editor__item-label">{editor.label}</span>
                 </span>

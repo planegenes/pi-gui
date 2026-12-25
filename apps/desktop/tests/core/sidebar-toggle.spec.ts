@@ -18,6 +18,7 @@ interface SidebarLayout {
   readonly mainLeft: number;
   readonly mainRight: number;
   readonly mainWidth: number;
+  readonly toggleLeft: number;
   readonly toggleRight: number;
   readonly topbarLeft: number;
   readonly topbarRight: number;
@@ -51,19 +52,12 @@ async function readSidebarLayout(window: Page): Promise<SidebarLayout | null> {
       mainLeft: mainRect.left,
       mainRight: mainRect.right,
       mainWidth: mainRect.width,
+      toggleLeft: toggleRect.left,
       toggleRight: toggleRect.right,
       topbarLeft: topbarRect.left,
       topbarRight: topbarRect.right,
     };
   });
-}
-
-async function expectToggleClearOfTopbarDragRegion(window: Page): Promise<void> {
-  const layout = await readSidebarLayout(window);
-  if (!layout) {
-    throw new Error("Expected main, sidebar toggle, and topbar to be present");
-  }
-  expect(layout.toggleRight).toBeLessThanOrEqual(layout.topbarLeft);
 }
 
 async function setElectronWindowSize(
@@ -141,7 +135,6 @@ test("toggles and persists the primary sidebar from the button and keyboard shor
 
     await toggle.click();
     await expectSidebarCollapsed(window, true);
-    await expectToggleClearOfTopbarDragRegion(window);
     const collapsedMainBox = await window.locator(".main").boundingBox();
     expect(collapsedMainBox).not.toBeNull();
     expect(collapsedMainBox?.x ?? 999).toBeLessThan(expandedMainBox?.x ?? 0);
@@ -216,7 +209,6 @@ test("toggles and persists the primary sidebar from the button and keyboard shor
     await waitForWorkspaceByPath(window, workspacePath);
     await expectSidebarCollapsed(window, true);
     await expect(window.getByTestId("sidebar-toggle")).toBeVisible();
-    await expectToggleClearOfTopbarDragRegion(window);
     await window.getByTestId("sidebar-toggle").click();
     await expectSidebarCollapsed(window, false);
   } finally {
@@ -252,7 +244,6 @@ test("keeps collapsed sidebar out of narrow windows and reopens from the button"
 
     await window.keyboard.press(desktopShortcut("B"));
     await expectSidebarCollapsed(window, true);
-    await expectToggleClearOfTopbarDragRegion(window);
     await writeProofScreenshot(window, "narrow-sidebar-collapsed.png");
 
     const collapsedLayout = await readSidebarLayout(window);
@@ -265,7 +256,9 @@ test("keeps collapsed sidebar out of narrow windows and reopens from the button"
     expect(collapsedLayout.mainLeft).toBeLessThanOrEqual(1);
     expect(collapsedLayout.mainRight).toBeGreaterThanOrEqual(collapsedLayout.viewportWidth - 1);
     expect(collapsedLayout.mainWidth).toBeGreaterThanOrEqual(collapsedLayout.viewportWidth - 1);
-    expect(collapsedLayout.topbarLeft).toBeGreaterThanOrEqual(collapsedLayout.toggleRight);
+    // The toggle lives inside the topbar, so it must stay fully inside its bounds.
+    expect(collapsedLayout.toggleLeft).toBeGreaterThanOrEqual(collapsedLayout.topbarLeft);
+    expect(collapsedLayout.toggleRight).toBeLessThanOrEqual(collapsedLayout.topbarRight);
     expect(collapsedLayout.topbarRight).toBeLessThanOrEqual(collapsedLayout.mainRight);
 
     await window.getByTestId("sidebar-toggle").click();

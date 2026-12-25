@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdtemp, rename, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { platform, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
@@ -69,6 +69,7 @@ test("each turn's card follows that turn's last rows and precedes the next promp
 });
 
 test("tree summaries report per-file line counts, renames and binary files", async () => {
+  test.skip(platform() === "win32", "Windows filenames cannot contain tabs");
   const repo = await mkdtemp(join(tmpdir(), "pi-gui-turn-summary-"));
   const git = (...args: string[]) =>
     run("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo });

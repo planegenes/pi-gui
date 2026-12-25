@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -60,15 +60,25 @@ test(
       baseRefOid: base,
     };
     // The process-local fixture executable cannot contact GitHub or read user credentials.
-    const gh = join(bin, "gh");
-    await writeFile(
-      gh,
-      `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(JSON.stringify(metadata))});\n`,
-    );
-    await chmod(gh, 0o755);
+    // Windows resolves a bare `gh` through PATHEXT, so the shim is a `.cmd` there.
+    const gh = join(bin, process.platform === "win32" ? "gh.cmd" : "gh");
+    if (process.platform === "win32") {
+      const script = join(bin, "gh-fixture.mjs");
+      await writeFile(
+        script,
+        `process.stdout.write(${JSON.stringify(JSON.stringify(metadata))});\n`,
+      );
+      await writeFile(gh, `@echo off\r\n"${process.execPath}" "${script}"\r\n`);
+    } else {
+      await writeFile(
+        gh,
+        `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(JSON.stringify(metadata))});\n`,
+      );
+      await chmod(gh, 0o755);
+    }
 
     const previousPath = process.env.PATH;
-    process.env.PATH = `${bin}:${previousPath ?? ""}`;
+    process.env.PATH = `${bin}${delimiter}${previousPath ?? ""}`;
     const bus = createEventBus();
     const declarations = [];
     bus.on(DESKTOP_VIEW_REGISTER, (event) => {

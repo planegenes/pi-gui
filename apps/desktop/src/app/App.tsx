@@ -61,7 +61,6 @@ import {
   touchThreadSwitcherOrder,
 } from "../features/threads/thread-switcher-order";
 import { useThreadSwitcher } from "../features/threads/hooks/use-thread-switcher";
-import { SidebarToggleButton } from "../features/threads/sidebar-toggle-button";
 import { OpenInEditorButton } from "../features/threads/open-in-editor-button";
 import { useOpenInEditor } from "../features/threads/hooks/use-open-in-editor";
 import { Topbar } from "./topbar";
@@ -985,14 +984,6 @@ export default function App() {
   return (
     <div className={shellClassName}>
       <BackgroundImageLayer settings={shellBackground.settings} source={shellBackground.url} />
-      {primarySidebarToggleVisible ? (
-        <SidebarToggleButton
-          collapsed={snapshot.sidebarCollapsed}
-          shortcutLabel={sidebarToggleShortcutLabel}
-          onToggle={commands.togglePrimarySidebar}
-          ref={sidebarDrawer.toggleRef}
-        />
-      ) : null}
       {!snapshot.sidebarCollapsed ? (
         <Sidebar
           activeView={snapshot.activeView}
@@ -1038,6 +1029,11 @@ export default function App() {
           api={api}
           panelAvailable={sidePanelAvailable}
           panelVisible={sidePanelVisible}
+          sidebarCollapsed={snapshot.sidebarCollapsed}
+          sidebarToggleVisible={primarySidebarToggleVisible}
+          sidebarShortcutLabel={sidebarToggleShortcutLabel}
+          onToggleSidebar={commands.togglePrimarySidebar}
+          sidebarToggleRef={sidebarDrawer.toggleRef}
           editorControl={
             selectedWorkspace ? (
               <OpenInEditorButton state={openInEditor} onOpenFolder={openSelectedWorkspaceFolder} />

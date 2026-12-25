@@ -8,8 +8,16 @@ import { GH_MISSING } from "../contract.ts";
 import { issueDraft, pullRequestDraft } from "../drafts.ts";
 import { loadRepository, readItem, summarizeChecks } from "../source.ts";
 
-const gh = fileURLToPath(new URL("./fake-gh.mjs", import.meta.url));
+const fakeGhScript = fileURLToPath(new URL("./fake-gh.mjs", import.meta.url));
+const gh = process.platform === "win32" ? await createWindowsGhWrapper(fakeGhScript) : fakeGhScript;
 const piGuiResponses = fileURLToPath(new URL("./fixtures/pi-gui.json", import.meta.url));
+
+async function createWindowsGhWrapper(script: string): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), "pi-gui-github-gh-"));
+  const wrapper = join(directory, "gh.cmd");
+  await writeFile(wrapper, `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`);
+  return wrapper;
+}
 const signal = new AbortController().signal;
 
 async function responsesFile(responses: Record<string, unknown>) {

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 const writeQueueByPath = new Map<string, Promise<void>>();
 
@@ -172,10 +173,41 @@ async function renameReplace(src: string, dest: string): Promise<void> {
     }
   }
 
-  // Windows rename cannot atomically replace an existing file; remove the
-  // destination first, then rename into the now-free path.
+  // Windows cannot atomically replace an existing file. Keep the destination
+  // in place and overwrite its complete contents instead of deleting it first;
+  // this avoids an ENOENT gap and avoids CopyFileEx's exclusive replacement
+  // behavior when another process is reading the destination.
+  if (process.platform === "win32") {
+    const contents = await readFile(src);
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const handle = await open(dest, "w");
+        try {
+          await handle.writeFile(contents);
+          await handle.sync();
+        } finally {
+          await handle.close();
+        }
+        await cleanupTempFile(src);
+        return;
+      } catch (error) {
+        if (!isTransientWindowsLock(error) || attempt >= 8) throw error;
+        await delay(10 * (attempt + 1));
+      }
+    }
+  }
   await cleanupTempFile(dest);
-  await rename(src, dest);
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(src, dest);
+      return;
+    } catch (error) {
+      if (!isTransientWindowsLock(error) || attempt >= 8) {
+        throw error;
+      }
+      await delay(10 * (attempt + 1));
+    }
+  }
 }
 
 async function fsyncDir(dir: string): Promise<void> {
@@ -202,6 +234,15 @@ function isReplaceRenameError(error: unknown): boolean {
     error !== null &&
     "code" in error &&
     (error.code === "EEXIST" || error.code === "EPERM")
+  );
+}
+
+function isTransientWindowsLock(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error.code === "EPERM" || error.code === "EBUSY" || error.code === "EACCES")
   );
 }
 
