@@ -252,42 +252,61 @@ await test("releaseLeaseFile removes only the caller's own lease", async () => {
 });
 
 async function raceForLease(leasePath: string, processes: number): Promise<string[]> {
-  const startAt = Date.now() + 1_000;
   const leaseModule = new URL("../dist/session-lease.js", import.meta.url).href;
-  // Each child waits for a shared start time, races, prints its result, then
-  // stays alive (so its lease is live) until the parent closes stdin.
+  // Each child loads the module, reports readiness, then races as soon as the
+  // parent releases it. A fixed wall-clock start would fail on machines where
+  // spawning six Node processes takes longer than the lead time.
   const script = `
     const { acquireLeaseFile, currentLeaseIdentity, defaultIsPidAlive } = await import(${JSON.stringify(leaseModule)});
-    if (Date.now() > ${startAt}) { process.stdout.write("late\\n"); }
-    while (Date.now() < ${startAt}) {}
-    const result = await acquireLeaseFile(${JSON.stringify(leasePath)}, {
-      now: Date.now(), ttlMs: 60000, self: currentLeaseIdentity(), isPidAlive: defaultIsPidAlive,
+    process.stdout.write("ready\\n");
+    let started = false;
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (chunk) => {
+      if (started || !chunk.includes("\\n")) return;
+      started = true;
+      void acquireLeaseFile(${JSON.stringify(leasePath)}, {
+        now: Date.now(), ttlMs: 60000, self: currentLeaseIdentity(), isPidAlive: defaultIsPidAlive,
+      }).then((result) => process.stdout.write(result.status + "\\n"));
     });
-    process.stdout.write(result.status + "\\n");
-    process.stdin.resume();
     process.stdin.on("end", () => process.exit(0));
   `;
+  // Each child stays alive (so its lease is live) until the parent closes stdin.
   const children = Array.from({ length: processes }, () =>
     spawn(process.execPath, ["--input-type=module", "-e", script], {
       stdio: ["pipe", "pipe", "inherit"],
     }),
   );
+  const waiters = children.map((child) => {
+    let out = "";
+    let markReady: () => void = () => {};
+    let failReady: (error: Error) => void = () => {};
+    const ready = new Promise<void>((resolve, reject) => {
+      markReady = resolve;
+      failReady = reject;
+    });
+    const status = new Promise<string>((resolve, reject) => {
+      child.stdout.on("data", (chunk: Buffer) => {
+        out += chunk.toString();
+        const lines = out.split("\n").filter(Boolean);
+        if (lines.includes("ready")) markReady();
+        const finished = lines.find((line) => line !== "ready");
+        if (finished !== undefined) resolve(finished);
+      });
+      child.on("exit", (code) => {
+        const error = new Error(`child exited early (${code})`);
+        failReady(error);
+        reject(error);
+      });
+    });
+    // A child that dies while another is still starting must not surface as an
+    // unhandled rejection before the race result is awaited.
+    status.catch(() => undefined);
+    return { child, ready, status };
+  });
   try {
-    return await Promise.all(
-      children.map(
-        (child) =>
-          new Promise<string>((resolve, reject) => {
-            let out = "";
-            child.stdout.on("data", (chunk: Buffer) => {
-              out += chunk.toString();
-              const lines = out.split("\n").filter(Boolean);
-              if (lines.includes("late")) reject(new Error("child started after the race"));
-              if (lines.length > 0) resolve(lines[0]!);
-            });
-            child.on("exit", (code) => reject(new Error(`child exited early (${code})`)));
-          }),
-      ),
-    );
+    await Promise.all(waiters.map((waiter) => waiter.ready));
+    for (const waiter of waiters) waiter.child.stdin.write("go\n");
+    return await Promise.all(waiters.map((waiter) => waiter.status));
   } finally {
     const running = children.filter((child) => child.exitCode === null);
     for (const child of running) {
